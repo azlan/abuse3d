@@ -73,7 +73,7 @@ def level01():
 
     # exit chamber with a security door
     m.rect(10, 3, 14, 7, '#')
-    m.rect(11, 4, 13, 6, ' ')
+    m.rect(11, 4, 13, 7, ' ')   # open down to floor level so the exit is walk-in
     m.vline(14, 6, 7, 'D')
     m.vline(12, 5, 7, 'X')
 

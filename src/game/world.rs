@@ -1051,6 +1051,27 @@ mod tests2 {
     }
 
     #[test]
+    fn level01_exit_is_walkable() {
+        // Walk in through the security door at floor level and touch the exit.
+        let mut w = World::new(vec![Level::from_ascii("t", crate::headless::LEVEL1_SRC)]);
+        w.player.body.pos = Vec2::new(15.5, 18.0);
+        w.player.body.vel = Vec2::ZERO;
+        let mut input = InputState::default();
+        input.mouse_ndc = Vec2::new(-0.3, 0.0);
+        input.left = true;
+        let mut reached = false;
+        for _ in 0..600 {
+            w.player.invuln = 1.0;
+            w.update(1.0 / 120.0, &input, scr());
+            if w.exit_reached {
+                reached = true;
+                break;
+            }
+        }
+        assert!(reached, "could not walk into the level01 exit chamber");
+    }
+
+    #[test]
     fn offscreen_enemy_does_not_fire() {
         // Turret far to the right, in line of sight but outside the camera view.
         let src = "............................................................\n............................................................\n............................................................\n............................................................\n..P........................................u................\n############################################################";
