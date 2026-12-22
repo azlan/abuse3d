@@ -7,6 +7,7 @@
 
 use std::io::Write;
 use std::process::{Child, Command, Stdio};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
@@ -125,11 +126,70 @@ fn synth(sfx: Sfx, volume: f32) -> Vec<u8> {
     out
 }
 
+/// Generates a seamless 24-second dark ambient loop as mono 16-bit samples:
+/// slow minor-key pads (Am - F - C - G) with a sub pulse and filtered wind.
+/// The final second is crossfaded into the first so the loop wraps cleanly.
+fn generate_music_loop() -> Vec<i16> {
+    let total = (RATE * 24) as usize;
+    let seg_len = total / 4;
+    let roots = [110.0f32, 87.31, 130.81, 98.0]; // A2 F2 C3 G2
+    let mut rng = Rng(0x51ab_3c9d);
+    let mut lp = 0.0f32;
+    let mut samples = vec![0.0f32; total];
+    for i in 0..total {
+        let t = i as f32 / RATE as f32;
+        let seg = (i / seg_len).min(3);
+        let root = roots[seg];
+        let lt = (i % seg_len) as f32 / seg_len as f32;
+        // Per-segment fade in/out avoids clicks between chords.
+        let env = (lt * 12.0).min(1.0) * ((1.0 - lt) * 12.0).min(1.0);
+        let mut v = 0.0f32;
+        for (mult, amp) in [(1.0f32, 0.20f32), (1.5, 0.10), (2.0, 0.07), (3.02, 0.03)] {
+            let f = root * mult;
+            v += (2.0 * std::f32::consts::PI * f * t).sin() * amp;
+            // Slight detune shimmer on the root.
+            if mult == 1.0 {
+                v += (2.0 * std::f32::consts::PI * f * 1.006 * t).sin() * amp * 0.6;
+            }
+        }
+        // Sub pulse at half the chord rate.
+        v += (2.0 * std::f32::consts::PI * root * 0.5 * t).sin()
+            * 0.16
+            * (0.65 + 0.35 * (2.0 * std::f32::consts::PI * 0.5 * t).sin());
+        // Filtered wind noise.
+        let noise = rng.next();
+        lp += (noise - lp) * 0.02;
+        v = v * env + lp * 0.05;
+        samples[i] = v;
+    }
+    // Normalize to a sane peak.
+    let peak = samples.iter().fold(0.0f32, |m, x| m.max(x.abs()));
+    if peak > 1e-4 {
+        let g = 0.75 / peak;
+        for x in &mut samples {
+            *x *= g;
+        }
+    }
+    // Crossfade the tail into the head for a seamless loop.
+    let fade = RATE as usize; // 1 second
+    for i in 0..fade {
+        let w = i as f32 / fade as f32;
+        let head = samples[i];
+        let tail = samples[total - fade + i];
+        samples[i] = head * (1.0 - w) + tail * w * 0.5 + head * w * 0.5;
+    }
+    samples
+        .iter()
+        .map(|x| (x.clamp(-1.0, 1.0) * 32767.0) as i16)
+        .collect()
+}
+
 pub struct Audio {
-    pub volume: f32,
+    volume_cell: Arc<Mutex<f32>>,
     children: Vec<Child>,
     last: std::collections::HashMap<Sfx, Instant>,
     available: bool,
+    music: Option<Child>,
 }
 
 impl Audio {
@@ -142,16 +202,93 @@ impl Audio {
             .status()
             .map(|s| s.success())
             .unwrap_or(false);
-        Self {
-            volume,
+        let mut audio = Self {
+            volume_cell: Arc::new(Mutex::new(volume.clamp(0.0, 1.0))),
             children: Vec::new(),
             last: std::collections::HashMap::new(),
             available,
+            music: None,
+        };
+        audio.start_music();
+        audio
+    }
+
+    pub fn volume(&self) -> f32 {
+        *self.volume_cell.lock().unwrap()
+    }
+
+    pub fn set_volume(&mut self, v: f32) {
+        let v = v.clamp(0.0, 1.0);
+        *self.volume_cell.lock().unwrap() = v;
+        if v <= 0.01 {
+            if let Some(mut c) = self.music.take() {
+                let _ = c.kill();
+            }
+        } else {
+            self.start_music();
         }
     }
 
+    /// Starts the looping ambient music stream through a persistent
+    /// `aplay` process fed raw PCM by a writer thread.
+    fn start_music(&mut self) {
+        if !self.available || self.music.is_some() || self.volume() <= 0.01 {
+            return;
+        }
+        let mut child = match Command::new("aplay")
+            .args([
+                "-q",
+                "-t",
+                "raw",
+                "-r",
+                &RATE.to_string(),
+                "-f",
+                "S16_LE",
+                "-c",
+                "1",
+                "-",
+            ])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+        {
+            Ok(c) => c,
+            Err(_) => {
+                self.available = false;
+                return;
+            }
+        };
+        if let Some(mut stdin) = child.stdin.take() {
+            let cell = Arc::clone(&self.volume_cell);
+            let pcm = generate_music_loop();
+            std::thread::spawn(move || {
+                let chunk = 4096usize;
+                let mut out: Vec<u8> = Vec::with_capacity(chunk * 2);
+                let mut it = pcm.iter().cycle();
+                loop {
+                    let vol = *cell.lock().unwrap() * 0.42;
+                    out.clear();
+                    if vol <= 0.001 {
+                        // Muted: keep the stream open but silent.
+                        out.resize(chunk * 2, 0);
+                    } else {
+                        for &smp in it.by_ref().take(chunk) {
+                            out.extend_from_slice(&((smp as f32 * vol) as i16).to_le_bytes());
+                        }
+                    }
+                    if stdin.write_all(&out).is_err() {
+                        break;
+                    }
+                }
+            });
+        }
+        self.music = Some(child);
+    }
+
     pub fn play(&mut self, sfx: Sfx) {
-        if !self.available || self.volume <= 0.01 {
+        let volume = self.volume();
+        if !self.available || volume <= 0.01 {
             return;
         }
         let now = Instant::now();
@@ -161,13 +298,18 @@ impl Audio {
             }
         }
         self.last.insert(sfx, now);
+        if let Some(c) = &mut self.music {
+            if matches!(c.try_wait(), Ok(Some(_))) {
+                self.music = None;
+            }
+        }
         // Reap finished players and cap concurrency.
         self.children
             .retain_mut(|c| matches!(c.try_wait(), Ok(None)));
         if self.children.len() >= 10 {
             return;
         }
-        let wav = synth(sfx, self.volume);
+        let wav = synth(sfx, volume);
         let mut child = match Command::new("aplay")
             .args(["-q", "-"])
             .stdin(Stdio::piped())
@@ -211,5 +353,20 @@ mod tests {
         }
         let silent = synth(Sfx::ShotPistol, 0.0);
         assert!(silent[44..].iter().all(|b| *b == 0));
+    }
+
+    #[test]
+    fn music_loop_is_full_length_and_non_silent() {
+        let pcm = generate_music_loop();
+        assert_eq!(pcm.len(), RATE as usize * 24);
+        assert!(pcm.iter().any(|s| *s != 0));
+        // Seamless wrap: the faded head blends toward the tail, values bounded.
+        assert!(pcm.iter().all(|s| s.abs() < 32000));
+    }
+
+    #[test]
+    fn volume_cell_roundtrip() {
+        let a = Audio::new(0.0);
+        assert_eq!(a.volume(), 0.0);
     }
 }

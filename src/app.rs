@@ -1,7 +1,7 @@
 use std::sync::Arc;
 use std::time::Instant;
 
-use glam::Vec2;
+use glam::{Vec2, Vec4};
 use winit::application::ApplicationHandler;
 use winit::dpi::LogicalSize;
 use winit::event::{ElementState, MouseButton, MouseScrollDelta, WindowEvent};
@@ -107,6 +107,31 @@ struct App {
     audio: Audio,
     settings: Settings,
     saved_level: usize,
+    pad: Option<gilrs::Gilrs>,
+    pad_prev_start: bool,
+    pad_prev_west: bool,
+    pad_prev_south: bool,
+    key_left: bool,
+    key_right: bool,
+    key_up: bool,
+    key_down: bool,
+    mouse_fire: bool,
+    mouse_alt: bool,
+}
+
+#[derive(Default)]
+struct PadState {
+    left: bool,
+    right: bool,
+    up: bool,
+    down: bool,
+    fire: bool,
+    dash: bool,
+    jump: bool,
+    aim: Option<Vec2>,
+    start_edge: bool,
+    south_edge: bool,
+    west_edge: bool,
 }
 
 impl App {
@@ -134,12 +159,22 @@ impl App {
             audio: Audio::new(settings.volume),
             settings,
             saved_level,
+            pad: gilrs::Gilrs::new().ok(),
+            pad_prev_start: false,
+            pad_prev_west: false,
+            pad_prev_south: false,
+            key_left: false,
+            key_right: false,
+            key_up: false,
+            key_down: false,
+            mouse_fire: false,
+            mouse_alt: false,
         }
     }
 
     fn persist(&mut self) {
         self.settings.level = self.saved_level;
-        self.settings.volume = self.audio.volume;
+        self.settings.volume = self.audio.volume();
         save_settings(&self.settings);
     }
 
@@ -153,16 +188,91 @@ impl App {
             .unwrap_or(Vec2::new(1280.0, 720.0))
     }
 
+    /// Polls the first connected gamepad (if any) and merges its state.
+    /// Left stick/D-pad moves, right stick aims (360°), RT fires, B/left
+    /// trigger dashes, A jumps, X switches weapon, Start pauses/deploys.
+    fn poll_pad(&mut self) -> PadState {
+        use gilrs::{Axis, Button};
+        let mut st = PadState::default();
+        let Some(g) = &mut self.pad else {
+            return st;
+        };
+        while g.next_event().is_some() {}
+        let Some((_id, gp)) = g.gamepads().next() else {
+            return st;
+        };
+        const DZ: f32 = 0.25;
+        let (lx, ly) = (gp.value(Axis::LeftStickX), gp.value(Axis::LeftStickY));
+        st.left = lx < -DZ || gp.is_pressed(Button::DPadLeft);
+        st.right = lx > DZ || gp.is_pressed(Button::DPadRight);
+        st.up = ly < -DZ || gp.is_pressed(Button::DPadUp);
+        st.down = ly > DZ || gp.is_pressed(Button::DPadDown);
+        let (rx, ry) = (gp.value(Axis::RightStickX), gp.value(Axis::RightStickY));
+        if (rx * rx + ry * ry).sqrt() > 0.30 {
+            // Stick up is negative Y in evdev space; world Y is up.
+            st.aim = Some(Vec2::new(rx, -ry).normalize_or(Vec2::X));
+        }
+        st.fire = gp.is_pressed(Button::RightTrigger)
+            || gp.is_pressed(Button::RightTrigger2)
+            || gp.value(Axis::RightZ) > 0.35;
+        st.dash = gp.is_pressed(Button::East) || gp.is_pressed(Button::LeftTrigger);
+        st.jump = gp.is_pressed(Button::South);
+        let start = gp.is_pressed(Button::Start);
+        let west = gp.is_pressed(Button::West);
+        st.start_edge = start && !self.pad_prev_start;
+        st.west_edge = west && !self.pad_prev_west;
+        st.south_edge = st.jump && !self.pad_prev_south;
+        self.pad_prev_start = start;
+        self.pad_prev_west = west;
+        self.pad_prev_south = st.jump;
+        st
+    }
+
     fn update(&mut self) {
         let now = Instant::now();
         let dt = (now - self.last).as_secs_f32().min(0.1);
         self.last = now;
-        if self.paused || self.title {
+        let pad = self.poll_pad();
+        if self.title {
+            if pad.start_edge || pad.south_edge {
+                self.title = false;
+                self.last = Instant::now();
+                self.audio.play(Sfx::Click);
+            }
             return;
+        }
+        if pad.start_edge {
+            self.paused = !self.paused;
+        }
+        if self.paused {
+            return;
+        }
+        // Merge keyboard/mouse-held state with the gamepad.
+        self.input.left = self.key_left || pad.left;
+        self.input.right = self.key_right || pad.right;
+        self.input.up = self.key_up || pad.up;
+        self.input.down = self.key_down || pad.down;
+        self.input.fire = self.mouse_fire || pad.fire;
+        self.input.alt = self.mouse_alt || pad.dash;
+        self.input.jump = self.jump_up || self.jump_space || pad.jump;
+        if pad.west_edge {
+            self.input.switch = 1;
+        }
+        let screen = self.screen();
+        if let Some(dir) = pad.aim {
+            // Convert the desired aim point back to mouse NDC so the
+            // world's existing aim pipeline handles the rest.
+            let aspect = screen.x / screen.y.max(1.0);
+            let cam = self.world.camera(aspect);
+            let point = self.world.player.center() + dir * 6.0;
+            let clip = cam.view_proj() * Vec4::new(point.x, point.y, 0.0, 1.0);
+            if clip.w > 0.0 {
+                self.input.mouse_ndc =
+                    (Vec2::new(clip.x, clip.y) / clip.w).clamp(Vec2::splat(-1.3), Vec2::splat(1.3));
+            }
         }
         self.accumulator += dt;
         let step = 1.0 / 120.0;
-        let screen = self.screen();
         let mut steps = 0;
         while self.accumulator >= step && steps < 10 {
             self.world.update(step, &self.input, screen);
@@ -237,14 +347,24 @@ impl App {
     ) {
         let pressed = state == ElementState::Pressed;
         match code {
-            KeyCode::KeyA | KeyCode::ArrowLeft => self.input.left = pressed,
-            KeyCode::KeyD | KeyCode::ArrowRight => self.input.right = pressed,
+            KeyCode::KeyA | KeyCode::ArrowLeft => {
+                self.input.left = pressed;
+                self.key_left = pressed;
+            }
+            KeyCode::KeyD | KeyCode::ArrowRight => {
+                self.input.right = pressed;
+                self.key_right = pressed;
+            }
             KeyCode::KeyW | KeyCode::ArrowUp => {
                 self.input.up = pressed;
+                self.key_up = pressed;
                 self.jump_up = pressed;
                 self.input.jump = self.jump_up || self.jump_space;
             }
-            KeyCode::KeyS | KeyCode::ArrowDown => self.input.down = pressed,
+            KeyCode::KeyS | KeyCode::ArrowDown => {
+                self.input.down = pressed;
+                self.key_down = pressed;
+            }
             KeyCode::Space => {
                 self.jump_space = pressed;
                 self.input.jump = self.jump_up || self.jump_space;
@@ -265,11 +385,11 @@ impl App {
                 KeyCode::Digit3 => self.input.select = 2,
                 KeyCode::Digit4 => self.input.select = 3,
                 KeyCode::F6 => {
-                    self.audio.volume = (self.audio.volume - 0.1).max(0.0);
+                    self.audio.set_volume(self.audio.volume() - 0.1);
                     self.persist();
                 }
                 KeyCode::F7 => {
-                    self.audio.volume = (self.audio.volume + 0.1).min(1.0);
+                    self.audio.set_volume(self.audio.volume() + 0.1);
                     self.persist();
                 }
                 KeyCode::F8 => {
@@ -338,8 +458,14 @@ impl ApplicationHandler for App {
             WindowEvent::MouseInput { state, button, .. } => {
                 let pressed = state == ElementState::Pressed;
                 match button {
-                    MouseButton::Left => self.input.fire = pressed,
-                    MouseButton::Right => self.input.alt = pressed,
+                    MouseButton::Left => {
+                        self.input.fire = pressed;
+                        self.mouse_fire = pressed;
+                    }
+                    MouseButton::Right => {
+                        self.input.alt = pressed;
+                        self.mouse_alt = pressed;
+                    }
                     _ => {}
                 }
             }
@@ -369,6 +495,14 @@ impl ApplicationHandler for App {
                 self.input.jump = false;
                 self.input.fire = false;
                 self.input.alt = false;
+                self.key_left = false;
+                self.key_right = false;
+                self.key_up = false;
+                self.key_down = false;
+                self.mouse_fire = false;
+                self.mouse_alt = false;
+                self.jump_up = false;
+                self.jump_space = false;
             }
             _ => {}
         }

@@ -50,8 +50,10 @@ Implemented:
   closing on the player) and climbable ladders with a dedicated animation state.
 - **Combat simulation**: substepped projectiles, tile and entity collisions, sparks, smoke,
   muzzle flashes, dynamic lights, camera shake, hitstop.
-- **Sound**: fully synthesized SFX (each weapon, jumps, dashes, doors, pickups, explosions,
-  deaths) generated as PCM at startup and played via `aplay` — no audio assets ship either.
+- **Sound & music**: fully synthesized SFX (each weapon, jumps, dashes, doors, pickups,
+  explosions, deaths) plus a seamless 24-second dark ambient music loop (minor-key pads,
+  sub pulse, filtered wind), all generated as PCM at startup and played via `aplay` — no
+  audio assets ship either.
 - **Persistence**: campaign progress, volume and mouse sensitivity are saved to
   `~/.config/abuse3d/config.txt` (`$XDG_CONFIG_HOME` respected); adjust volume/sensitivity
   in-game with `F6`–`F9`. Mission-complete screen shows time, kills and a rank.
@@ -64,8 +66,8 @@ Implemented:
   checkpoint respawn, campaign progression through sector 3 to completion, wav synthesis,
   and a 2400-frame randomized session that checks the player never escapes the level).
 
-Not in this slice (good next steps): a composed music soundtrack (SFX only so far),
-gamepad support, the original Lisp scripting layer, co-operative/netplay, and more sectors.
+Not in this slice (good next steps): the original Lisp scripting layer, co-operative/
+netplay, and more sectors beyond the current three.
 
 ## Build & run
 
@@ -91,6 +93,7 @@ Windowed controls:
 | Restart (dead / finished) | `R` |
 | Pause | `P` / `Esc` |
 | Fullscreen | `F11` |
+| Gamepad | Left stick/D-pad move, right stick aim, `RT` fire, `A` jump, `B`/left trigger dash, `X` switch weapon, Start pause/deploy |
 
 Headless screenshots (no window, useful for CI):
 
@@ -116,7 +119,7 @@ src/
   main.rs            entry point: windowed game or headless screenshot
   app.rs             winit 0.30 application, input mapping, fixed-step loop, title/pause,
                      settings + campaign-save persistence
-  audio.rs           procedural wav SFX synthesis + aplay playback
+  audio.rs           procedural wav SFX + ambient music loop synthesis, aplay playback
   headless.rs        scripted demo -> offscreen render -> PNG
   gfx/
     renderer.rs      wgpu device/pipelines/buffers, windowed + offscreen backends

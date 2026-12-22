@@ -839,8 +839,8 @@ pub fn title_overlay(scene: &mut Scene, aspect: f32, t: f32) {
         hud,
         "A D MOVE   SPACE JUMP   MOUSE AIM   LMB FIRE   RMB DASH",
         0.5,
-        0.62,
-        0.0068,
+        0.575,
+        0.0058,
         aspect,
         [0.75, 0.8, 0.85, 0.85],
     );
@@ -848,16 +848,25 @@ pub fn title_overlay(scene: &mut Scene, aspect: f32, t: f32) {
         hud,
         "Q E SWITCH WEAPON   R RESTART   P PAUSE",
         0.5,
-        0.65,
+        0.635,
         0.0050,
         aspect,
         [0.75, 0.8, 0.85, 0.85],
     );
     crate::game::font::text_centered(
         hud,
+        "GAMEPAD: L-STICK MOVE   R-STICK AIM   RT FIRE   A JUMP   B DASH",
+        0.5,
+        0.685,
+        0.0046,
+        aspect,
+        [0.55, 0.62, 0.7, 0.8],
+    );
+    crate::game::font::text_centered(
+        hud,
         "F6 F7 VOLUME   F8 F9 MOUSE SENSITIVITY",
         0.5,
-        0.695,
+        0.735,
         0.0050,
         aspect,
         [0.55, 0.62, 0.7, 0.8],
