@@ -10,10 +10,14 @@ pub const PLAYER_H: f32 = 1.7;
 pub const PLAYER_CROUCH_H: f32 = 1.14;
 
 const RUN_SPEED: f32 = 7.4;
+/// Speed for a fresh tap; ramps up to RUN_SPEED while the key is held.
+const WALK_SPEED: f32 = 2.6;
+/// Seconds of holding a direction before full run speed is reached.
+const RUN_RAMP: f32 = 0.18;
 const CROUCH_SPEED: f32 = 3.0;
 const GROUND_ACCEL: f32 = 85.0;
 const AIR_ACCEL: f32 = 42.0;
-const FRICTION: f32 = 65.0;
+const FRICTION: f32 = 150.0;
 const GRAVITY: f32 = -32.0;
 const JUMP_VEL: f32 = 11.6;
 const MAX_FALL: f32 = -30.0;
@@ -134,6 +138,9 @@ pub struct Player {
     pub just_jumped: bool,
     pub just_dashed: bool,
     pub climbing: bool,
+    /// Seconds the current direction has been held (tap = walk, hold = run).
+    pub dir_t: f32,
+    last_dir: f32,
 }
 
 fn move_towards(v: f32, target: f32, max_delta: f32) -> f32 {
@@ -170,6 +177,8 @@ impl Player {
             just_jumped: false,
             just_dashed: false,
             climbing: false,
+            dir_t: 0.0,
+            last_dir: 0.0,
         }
     }
 
@@ -261,10 +270,18 @@ impl Player {
             }
         }
 
-        // horizontal motion
+        // horizontal motion: a tap is a short step, holding ramps up to a run
         let dir = (input.right as i32 - input.left as i32) as f32;
+        if dir != 0.0 && dir == self.last_dir {
+            self.dir_t += dt;
+        } else {
+            self.dir_t = 0.0;
+        }
+        self.last_dir = dir;
         let max_speed = if self.crouching {
             CROUCH_SPEED
+        } else if self.body.on_ground {
+            WALK_SPEED + (self.dir_t / RUN_RAMP).min(1.0) * (RUN_SPEED - WALK_SPEED)
         } else {
             RUN_SPEED
         };

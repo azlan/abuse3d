@@ -814,6 +814,32 @@ mod tests {
     }
 
     #[test]
+    fn tap_is_a_short_step_and_hold_runs() {
+        let mut w = World::new(vec![Level::from_ascii("t", FLOOR)]);
+        let mut input = InputState::default();
+        input.mouse_ndc = Vec2::new(0.3, 0.0);
+        let x0 = w.player.body.pos.x;
+        input.right = true;
+        for _ in 0..12 {
+            w.update(1.0 / 120.0, &input, screen()); // ~100 ms tap
+        }
+        input.right = false;
+        for _ in 0..60 {
+            w.update(1.0 / 120.0, &input, screen());
+        }
+        let tap = w.player.body.pos.x - x0;
+        assert!(tap > 0.1 && tap < 0.4, "tap moved {tap} tiles");
+        // Holding the key still reaches full run speed.
+        let x1 = w.player.body.pos.x;
+        input.right = true;
+        for _ in 0..120 {
+            w.update(1.0 / 120.0, &input, screen());
+        }
+        let held = w.player.body.pos.x - x1;
+        assert!(held > 5.0, "held moved only {held} tiles");
+    }
+
+    #[test]
     fn projectiles_damage_enemy() {
         let src = FLOOR.replace("....................\n..P", "........a...........\n..P");
         let mut w = World::new(vec![Level::from_ascii("t", &src)]);
