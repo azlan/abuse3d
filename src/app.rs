@@ -1,0 +1,382 @@
+use std::sync::Arc;
+use std::time::Instant;
+
+use glam::Vec2;
+use winit::application::ApplicationHandler;
+use winit::dpi::LogicalSize;
+use winit::event::{ElementState, MouseButton, MouseScrollDelta, WindowEvent};
+use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
+use winit::keyboard::{KeyCode, PhysicalKey};
+use winit::window::{Window, WindowId};
+
+use crate::audio::{Audio, Sfx};
+use crate::game::input::InputState;
+use crate::game::render;
+use crate::game::world::World;
+use crate::gfx::renderer::{RenderStatus, Renderer};
+use crate::gfx::scene::{HudQuad, Scene};
+use crate::headless::campaign;
+
+/// Persistent settings + campaign progress, stored as key=value lines.
+#[derive(Clone, Copy)]
+struct Settings {
+    level: usize,
+    volume: f32,
+    sens: f32,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Self {
+            level: 0,
+            volume: 0.8,
+            sens: 1.0,
+        }
+    }
+}
+
+fn settings_path() -> std::path::PathBuf {
+    if let Ok(x) = std::env::var("XDG_CONFIG_HOME") {
+        if !x.is_empty() {
+            return std::path::Path::new(&x).join("abuse3d").join("config.txt");
+        }
+    }
+    if let Ok(h) = std::env::var("HOME") {
+        return std::path::Path::new(&h)
+            .join(".config")
+            .join("abuse3d")
+            .join("config.txt");
+    }
+    std::path::PathBuf::from(".abuse3d_config.txt")
+}
+
+fn load_settings() -> Settings {
+    let mut st = Settings::default();
+    if let Ok(text) = std::fs::read_to_string(settings_path()) {
+        for line in text.lines() {
+            if let Some((k, v)) = line.split_once('=') {
+                match k.trim() {
+                    "level" => st.level = v.trim().parse().unwrap_or(0),
+                    "volume" => st.volume = v.trim().parse().unwrap_or(0.8),
+                    "sens" => st.sens = v.trim().parse().unwrap_or(1.0),
+                    _ => {}
+                }
+            }
+        }
+    }
+    st.volume = st.volume.clamp(0.0, 1.0);
+    st.sens = st.sens.clamp(0.3, 2.5);
+    st
+}
+
+fn save_settings(st: &Settings) {
+    let path = settings_path();
+    if let Some(dir) = path.parent() {
+        let _ = std::fs::create_dir_all(dir);
+    }
+    let _ = std::fs::write(
+        &path,
+        format!(
+            "level={}\nvolume={:.2}\nsens={:.2}\n",
+            st.level, st.volume, st.sens
+        ),
+    );
+}
+
+pub fn run() {
+    let event_loop = EventLoop::new().expect("event loop");
+    event_loop.set_control_flow(ControlFlow::Poll);
+    let mut app = App::new();
+    event_loop.run_app(&mut app).expect("run app");
+}
+
+struct App {
+    window: Option<Arc<Window>>,
+    renderer: Option<Renderer>,
+    world: World,
+    input: InputState,
+    scene: Scene,
+    last: Instant,
+    accumulator: f32,
+    /// Mouse position in window space, normalized 0..1 with origin top-left.
+    mouse: Vec2,
+    paused: bool,
+    title: bool,
+    jump_up: bool,
+    jump_space: bool,
+    audio: Audio,
+    settings: Settings,
+    saved_level: usize,
+}
+
+impl App {
+    fn new() -> Self {
+        let settings = load_settings();
+        let mut world = World::new(campaign());
+        if settings.level > 0 && settings.level < world.levels.len() {
+            world.level_index = settings.level;
+            world.reset();
+        }
+        let saved_level = world.level_index;
+        Self {
+            window: None,
+            renderer: None,
+            world,
+            input: InputState::default(),
+            scene: Scene::new(16.0 / 9.0),
+            last: Instant::now(),
+            accumulator: 0.0,
+            mouse: Vec2::new(0.6, 0.45),
+            paused: false,
+            title: true,
+            jump_up: false,
+            jump_space: false,
+            audio: Audio::new(settings.volume),
+            settings,
+            saved_level,
+        }
+    }
+
+    fn persist(&mut self) {
+        self.settings.level = self.saved_level;
+        self.settings.volume = self.audio.volume;
+        save_settings(&self.settings);
+    }
+
+    fn screen(&self) -> Vec2 {
+        self.renderer
+            .as_ref()
+            .map(|r| {
+                let (w, h) = r.size();
+                Vec2::new(w as f32, h as f32)
+            })
+            .unwrap_or(Vec2::new(1280.0, 720.0))
+    }
+
+    fn update(&mut self) {
+        let now = Instant::now();
+        let dt = (now - self.last).as_secs_f32().min(0.1);
+        self.last = now;
+        if self.paused || self.title {
+            return;
+        }
+        self.accumulator += dt;
+        let step = 1.0 / 120.0;
+        let screen = self.screen();
+        let mut steps = 0;
+        while self.accumulator >= step && steps < 10 {
+            self.world.update(step, &self.input, screen);
+            for ev in self.world.events.drain(..) {
+                self.audio.play(ev);
+            }
+            if self.world.level_index != self.saved_level {
+                self.saved_level = self.world.level_index;
+                self.persist();
+            }
+            self.input.switch = 0;
+            self.input.select = -1;
+            self.input.restart = false;
+            self.accumulator -= step;
+            steps += 1;
+        }
+    }
+
+    fn render(&mut self) {
+        let Some(renderer) = &mut self.renderer else {
+            return;
+        };
+        let (w, h) = renderer.size();
+        if w == 0 || h == 0 {
+            return;
+        }
+        let screen = Vec2::new(w as f32, h as f32);
+        let sens = self.settings.sens;
+        self.input.mouse_ndc = (Vec2::new(self.mouse.x * 2.0 - 1.0, 1.0 - self.mouse.y * 2.0)
+            * sens)
+            .clamp(Vec2::splat(-1.4), Vec2::splat(1.4));
+
+        self.scene.clear();
+        self.scene.camera.aspect = screen.x / screen.y;
+        render::build(&self.world, &mut self.scene, screen);
+        self.scene.cursor = Some(self.mouse);
+
+        if self.title {
+            render::title_overlay(&mut self.scene, screen.x / screen.y, self.world.time);
+        }
+
+        if self.paused {
+            self.scene.hud.push(HudQuad {
+                rect: [0.0, 0.0, 1.0, 1.0],
+                color: [0.0, 0.0, 0.0, 0.45],
+            });
+            self.scene.hud.push(HudQuad {
+                rect: [0.44, 0.46, 0.05, 0.08],
+                color: [0.9, 0.8, 0.3, 0.9],
+            });
+            self.scene.hud.push(HudQuad {
+                rect: [0.51, 0.46, 0.05, 0.08],
+                color: [0.9, 0.8, 0.3, 0.9],
+            });
+        }
+
+        match renderer.render(&self.scene) {
+            RenderStatus::Lost | RenderStatus::Outdated => {
+                let (w, h) = renderer.size();
+                renderer.resize(w, h);
+            }
+            _ => {}
+        }
+    }
+
+    fn on_key(
+        &mut self,
+        _event_loop: &ActiveEventLoop,
+        code: KeyCode,
+        state: ElementState,
+        repeat: bool,
+    ) {
+        let pressed = state == ElementState::Pressed;
+        match code {
+            KeyCode::KeyA | KeyCode::ArrowLeft => self.input.left = pressed,
+            KeyCode::KeyD | KeyCode::ArrowRight => self.input.right = pressed,
+            KeyCode::KeyW | KeyCode::ArrowUp => {
+                self.input.up = pressed;
+                self.jump_up = pressed;
+                self.input.jump = self.jump_up || self.jump_space;
+            }
+            KeyCode::KeyS | KeyCode::ArrowDown => self.input.down = pressed,
+            KeyCode::Space => {
+                self.jump_space = pressed;
+                self.input.jump = self.jump_up || self.jump_space;
+            }
+            _ => {}
+        }
+        if pressed && !repeat {
+            match code {
+                KeyCode::Enter | KeyCode::NumpadEnter if self.title => {
+                    self.title = false;
+                    self.last = Instant::now();
+                    self.audio.play(Sfx::Click);
+                }
+                KeyCode::KeyE => self.input.switch = 1,
+                KeyCode::KeyQ => self.input.switch = -1,
+                KeyCode::Digit1 => self.input.select = 0,
+                KeyCode::Digit2 => self.input.select = 1,
+                KeyCode::Digit3 => self.input.select = 2,
+                KeyCode::Digit4 => self.input.select = 3,
+                KeyCode::F6 => {
+                    self.audio.volume = (self.audio.volume - 0.1).max(0.0);
+                    self.persist();
+                }
+                KeyCode::F7 => {
+                    self.audio.volume = (self.audio.volume + 0.1).min(1.0);
+                    self.persist();
+                }
+                KeyCode::F8 => {
+                    self.settings.sens = (self.settings.sens - 0.15).max(0.3);
+                    self.persist();
+                }
+                KeyCode::F9 => {
+                    self.settings.sens = (self.settings.sens + 0.15).min(2.5);
+                    self.persist();
+                }
+                KeyCode::KeyR => self.input.restart = true,
+                KeyCode::KeyP | KeyCode::Escape => self.paused = !self.paused,
+                KeyCode::F11 => {
+                    if let Some(w) = &self.window {
+                        let full = w.fullscreen().is_some();
+                        w.set_fullscreen(if full {
+                            None
+                        } else {
+                            Some(winit::window::Fullscreen::Borderless(None))
+                        });
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+}
+
+impl ApplicationHandler for App {
+    fn resumed(&mut self, event_loop: &ActiveEventLoop) {
+        if self.window.is_some() {
+            return;
+        }
+        let attrs = Window::default_attributes()
+            .with_title(format!("ABUSE 3D - {}", self.world.level.name))
+            .with_inner_size(LogicalSize::new(1280.0, 720.0));
+        let window = Arc::new(event_loop.create_window(attrs).expect("create window"));
+        window.set_cursor_visible(false);
+        let renderer = Renderer::new_windowed(window.clone(), event_loop.owned_display_handle());
+        let (w, h) = renderer.size();
+        self.scene = Scene::new(w as f32 / h.max(1) as f32);
+        self.window = Some(window);
+        self.renderer = Some(renderer);
+        self.last = Instant::now();
+    }
+
+    fn window_event(&mut self, event_loop: &ActiveEventLoop, _id: WindowId, event: WindowEvent) {
+        match event {
+            WindowEvent::CloseRequested => event_loop.exit(),
+            WindowEvent::Resized(size) => {
+                if let Some(r) = &mut self.renderer {
+                    r.resize(size.width, size.height);
+                }
+            }
+            WindowEvent::RedrawRequested => {
+                self.update();
+                self.render();
+            }
+            WindowEvent::CursorMoved { position, .. } => {
+                let screen = self.screen();
+                if screen.x > 0.0 && screen.y > 0.0 {
+                    self.mouse =
+                        Vec2::new(position.x as f32 / screen.x, position.y as f32 / screen.y);
+                }
+            }
+            WindowEvent::MouseInput { state, button, .. } => {
+                let pressed = state == ElementState::Pressed;
+                match button {
+                    MouseButton::Left => self.input.fire = pressed,
+                    MouseButton::Right => self.input.alt = pressed,
+                    _ => {}
+                }
+            }
+            WindowEvent::MouseWheel { delta, .. } => {
+                let d = match delta {
+                    MouseScrollDelta::LineDelta(_, y) => y,
+                    MouseScrollDelta::PixelDelta(p) => p.y as f32 / 40.0,
+                };
+                if d.abs() > 0.1 {
+                    self.input.switch = if d > 0.0 { 1 } else { -1 };
+                }
+            }
+            WindowEvent::KeyboardInput {
+                event,
+                is_synthetic,
+                ..
+            } => {
+                if let PhysicalKey::Code(code) = event.physical_key {
+                    self.on_key(event_loop, code, event.state, is_synthetic || event.repeat);
+                }
+            }
+            WindowEvent::Focused(false) => {
+                self.input.left = false;
+                self.input.right = false;
+                self.input.up = false;
+                self.input.down = false;
+                self.input.jump = false;
+                self.input.fire = false;
+                self.input.alt = false;
+            }
+            _ => {}
+        }
+    }
+
+    fn about_to_wait(&mut self, _event_loop: &ActiveEventLoop) {
+        if let Some(w) = &self.window {
+            w.request_redraw();
+        }
+    }
+}
