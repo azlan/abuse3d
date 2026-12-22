@@ -417,10 +417,18 @@ impl World {
         // Enemies.
         let pc = self.player.center();
         let pd = self.player.dead;
+        // Visible world-space rectangle on the gameplay plane, used so
+        // enemies only engage once they are actually on screen.
+        let half_h = cam.eye.z * (cam.fov_y * 0.5).tan();
+        let half_w = half_h * aspect;
+        let view_center = cam.target.truncate();
         let mut enemy_shots = Vec::new();
         let mut minion_spawns: Vec<Vec2> = Vec::new();
         for e in &mut self.enemies {
-            enemy_shots.extend(e.update(dt, &self.level, pc, pd, &mut self.rng));
+            let c = e.center();
+            let on_screen =
+                (c.x - view_center.x).abs() <= half_w && (c.y - view_center.y).abs() <= half_h;
+            enemy_shots.extend(e.update(dt, &self.level, pc, pd, on_screen, &mut self.rng));
             if e.spawn_minion {
                 e.spawn_minion = false;
                 minion_spawns.push(e.center() + Vec2::new(e.facing * 1.6, e.body.size.y * 0.6));
@@ -1040,6 +1048,24 @@ mod tests2 {
             }
         }
         assert!(fired, "turret never fired");
+    }
+
+    #[test]
+    fn offscreen_enemy_does_not_fire() {
+        // Turret far to the right, in line of sight but outside the camera view.
+        let src = "............................................................\n............................................................\n............................................................\n............................................................\n..P........................................u................\n############################################################";
+        let mut w = World::new(vec![Level::from_ascii("t", src)]);
+        let mut input = InputState::default();
+        input.mouse_ndc = Vec2::new(0.5, 0.0);
+        for _ in 0..400 {
+            w.update(1.0 / 120.0, &input, scr());
+        }
+        assert!(
+            w.projectiles.is_empty(),
+            "offscreen turret fired {} projectile(s)",
+            w.projectiles.len()
+        );
+        assert!(w.player.hp == w.player.max_hp, "player was hit off screen");
     }
 
     #[test]

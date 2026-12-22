@@ -45,6 +45,8 @@ pub struct Enemy {
     pub burst_left: i32,
     /// Turret charge-up progress (seconds).
     pub charge_t: f32,
+    /// Time the player has been continuously visible (drives reaction delay).
+    pub seen_t: f32,
     /// Boss minion summon cooldown.
     pub summon_cd: f32,
     /// Set when the boss wants to spawn a drone this tick; drained by World.
@@ -85,6 +87,7 @@ impl Enemy {
             death_t: 0.0,
             burst_left: 0,
             charge_t: 0.0,
+            seen_t: 0.0,
             summon_cd: 7.0,
             spawn_minion: false,
         }
@@ -146,6 +149,7 @@ impl Enemy {
         level: &Level,
         player_center: Vec2,
         player_dead: bool,
+        on_screen: bool,
         rng: &mut Rng,
     ) -> Vec<EnemyShot> {
         self.fire_cd = (self.fire_cd - dt).max(0.0);
@@ -167,6 +171,22 @@ impl Enemy {
         let dist = to_player.length();
         let can_see =
             !player_dead && dist < 16.0 && level.line_of_sight(self.center(), player_center);
+        // Only react to the player when both in sight and actually on screen,
+        // so enemies cannot snipe from outside the view.
+        let engaged = can_see && on_screen;
+        if engaged {
+            self.seen_t += dt;
+        } else {
+            self.seen_t = 0.0;
+        }
+        let reaction = match self.kind {
+            EnemyKind::Walker => 0.45,
+            EnemyKind::Flyer => 0.40,
+            EnemyKind::Turret => 0.25,
+            EnemyKind::Brute => 0.55,
+            EnemyKind::Boss => 0.50,
+        };
+        let may_fire = engaged && self.seen_t >= reaction;
         if can_see {
             self.alert = 3.0;
             self.aim = to_player.normalize_or(Vec2::X);
@@ -181,7 +201,7 @@ impl Enemy {
             EnemyKind::Turret => {
                 self.body.vel = Vec2::ZERO;
                 move_body(level, &mut self.body, dt);
-                if can_see && dist < 15.0 {
+                if may_fire && dist < 15.0 {
                     self.charge_t += dt;
                 } else {
                     self.charge_t = (self.charge_t - dt * 2.0).max(0.0);
@@ -193,7 +213,7 @@ impl Enemy {
                     self.charge_t = 0.0;
                     self.fire_cd = 0.18;
                 }
-                if self.burst_left > 0 && self.fire_cd <= 0.0 && can_see {
+                if self.burst_left > 0 && self.fire_cd <= 0.0 && engaged {
                     self.burst_left -= 1;
                     self.fire_cd = 0.18;
                     if self.burst_left == 0 {
@@ -282,7 +302,7 @@ impl Enemy {
             }
         }
 
-        if can_see && !player_dead && self.fire_cd <= 0.0 {
+        if may_fire && !player_dead && self.fire_cd <= 0.0 {
             let enraged = self.enraged();
             let (range, cd, speed, damage) = match self.kind {
                 EnemyKind::Walker => (14.0, 1.15 + rng.f32() * 0.55, 15.0, 7),
