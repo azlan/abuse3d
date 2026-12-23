@@ -90,6 +90,11 @@ pub fn run() {
     event_loop.run_app(&mut app).expect("run app");
 }
 
+/// Point-in-rect test in normalized screen coords (origin top-left).
+fn point_in_rect(p: Vec2, r: [f32; 4]) -> bool {
+    p.x >= r[0] && p.x <= r[0] + r[2] && p.y >= r[1] && p.y <= r[1] + r[3]
+}
+
 struct App {
     window: Option<Arc<Window>>,
     renderer: Option<Renderer>,
@@ -540,6 +545,14 @@ impl ApplicationHandler for App {
                     self.mouse =
                         Vec2::new(position.x as f32 / screen.x, position.y as f32 / screen.y);
                 }
+                // Hovering a pause-menu row highlights it.
+                if self.paused {
+                    for i in 0..2 {
+                        if point_in_rect(self.mouse, render::pause_item_rect(i)) {
+                            self.pause_sel = i;
+                        }
+                    }
+                }
             }
             WindowEvent::MouseInput { state, button, .. } => {
                 let pressed = state == ElementState::Pressed;
@@ -550,6 +563,15 @@ impl ApplicationHandler for App {
                             self.title = false;
                             self.last = Instant::now();
                             self.audio.play(Sfx::Click);
+                        } else if pressed && self.paused {
+                            // Click a pause-menu row: Resume or Quit.
+                            if point_in_rect(self.mouse, render::pause_item_rect(0)) {
+                                self.paused = false;
+                                self.audio.play(Sfx::Click);
+                            } else if point_in_rect(self.mouse, render::pause_item_rect(1)) {
+                                self.quit = true;
+                                self.audio.play(Sfx::Click);
+                            }
                         } else {
                             self.input.fire = pressed;
                             self.mouse_fire = pressed;

@@ -815,6 +815,13 @@ fn push_hud(scene: &mut Scene, world: &World, aspect: f32) {
     }
 }
 
+/// Hit area of a pause-menu row in normalized screen coords (origin
+/// top-left): 0 = Resume, 1 = Quit.
+pub fn pause_item_rect(i: usize) -> [f32; 4] {
+    let y = 0.475 + i as f32 * 0.085;
+    [0.425, y - 0.014, 0.15, 0.05]
+}
+
 /// Pause menu: Resume (default) or Quit, `sel` is the highlighted row.
 pub fn pause_overlay(scene: &mut Scene, aspect: f32, sel: usize) {
     let hud = &mut scene.hud;
@@ -844,7 +851,7 @@ pub fn pause_overlay(scene: &mut Scene, aspect: f32, sel: usize) {
         let selected = i == sel;
         if selected {
             hud.push(HudQuad {
-                rect: [0.425, y - 0.014, 0.15, 0.05],
+                rect: pause_item_rect(i),
                 color: [0.9, 0.62, 0.15, 0.22],
             });
         }
@@ -864,7 +871,7 @@ pub fn pause_overlay(scene: &mut Scene, aspect: f32, sel: usize) {
     }
     crate::game::font::text_centered(
         hud,
-        "ESC RESUME   ENTER SELECT",
+        "ESC RESUME   ENTER OR CLICK SELECT",
         0.5,
         0.625,
         0.0045,
