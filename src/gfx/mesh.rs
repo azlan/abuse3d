@@ -148,11 +148,17 @@ pub fn cube_mesh() -> (Vec<CubeVertex>, Vec<u16>) {
 
 pub struct MeshBuilder<'a> {
     verts: &'a mut Vec<DynVertex>,
+    /// Reusable grid of (position, normal) corners for parametric shapes,
+    /// so shared vertices are computed once instead of once per quad.
+    grid: Vec<(Vec3, Vec3)>,
 }
 
 impl<'a> MeshBuilder<'a> {
     pub fn new(verts: &'a mut Vec<DynVertex>) -> Self {
-        Self { verts }
+        Self {
+            verts,
+            grid: Vec::new(),
+        }
     }
 
     fn push(&mut self, pos: Vec3, nrm: Vec3, color: Vec4, emissive: f32, spec: f32) {
@@ -229,26 +235,32 @@ impl<'a> MeshBuilder<'a> {
     ) {
         let segs = segs.max(4);
         let rings = rings.max(3);
-        let point = |lat: f32, lon: f32| {
-            let y = lat.sin();
-            let r = lat.cos();
-            let local_pos = Vec3::new(r * lon.cos(), y, r * lon.sin());
-            let pos = center + rot * (local_pos * radii);
-            let n = (local_pos / radii.max(Vec3::splat(1e-4))).normalize_or_zero();
-            (pos, rot * n)
-        };
-        for i in 0..rings {
-            let lat0 =
+        let stride = segs + 1;
+        let inv_radii = radii.max(Vec3::splat(1e-4));
+        // Build the (rings+1) x (segs+1) corner grid once: each corner is
+        // shared by up to four quads, so computing it here avoids the
+        // repeated trig and vector work in the quad loop.
+        self.grid.clear();
+        self.grid.reserve((rings + 1) * stride);
+        for i in 0..=rings {
+            let lat =
                 -std::f32::consts::FRAC_PI_2 + std::f32::consts::PI * (i as f32 / rings as f32);
-            let lat1 = -std::f32::consts::FRAC_PI_2
-                + std::f32::consts::PI * ((i + 1) as f32 / rings as f32);
+            let (sy, cy) = lat.sin_cos();
+            for j in 0..=segs {
+                let lon = std::f32::consts::TAU * (j as f32 / segs as f32);
+                let (lz, lx) = lon.sin_cos();
+                let local = Vec3::new(cy * lx, sy, cy * lz);
+                let pos = center + rot * (local * radii);
+                let n = (local / inv_radii).normalize_or_zero();
+                self.grid.push((pos, rot * n));
+            }
+        }
+        for i in 0..rings {
             for j in 0..segs {
-                let lon0 = std::f32::consts::TAU * (j as f32 / segs as f32);
-                let lon1 = std::f32::consts::TAU * ((j + 1) as f32 / segs as f32);
-                let a = point(lat0, lon0);
-                let b = point(lat1, lon0);
-                let c = point(lat1, lon1);
-                let d = point(lat0, lon1);
+                let a = self.grid[i * stride + j];
+                let b = self.grid[(i + 1) * stride + j];
+                let c = self.grid[(i + 1) * stride + j + 1];
+                let d = self.grid[i * stride + j + 1];
                 self.triangle(a, b, c, color, emissive, spec);
                 self.triangle(a, c, d, color, emissive, spec);
             }
@@ -322,21 +334,28 @@ impl<'a> MeshBuilder<'a> {
             });
         }
 
-        let vtx = |ring: &Ring, j: usize| -> (Vec3, Vec3) {
+        // Radial directions repeat for every ring: compute them once.
+        let mut radial = Vec::with_capacity(segs);
+        for j in 0..segs {
             let th = std::f32::consts::TAU * (j as f32 / segs as f32);
-            let radial = u * th.cos() + v * th.sin();
-            let pos = ring.c + radial * ring.r;
-            let nrm = (radial * ring.nr + d * ring.na).normalize_or_zero();
-            (pos, nrm)
-        };
+            radial.push(u * th.cos() + v * th.sin());
+        }
+        // Corner grid: one row per ring, one column per segment.
+        self.grid.clear();
+        self.grid.reserve(rings.len() * segs);
+        for ring in &rings {
+            for rad in &radial {
+                let pos = ring.c + *rad * ring.r;
+                let nrm = (*rad * ring.nr + d * ring.na).normalize_or_zero();
+                self.grid.push((pos, nrm));
+            }
+        }
         for i in 0..rings.len() - 1 {
-            let r0 = &rings[i];
-            let r1 = &rings[i + 1];
             for j in 0..segs {
-                let p00 = vtx(r0, j);
-                let p01 = vtx(r0, (j + 1) % segs);
-                let p10 = vtx(r1, j);
-                let p11 = vtx(r1, (j + 1) % segs);
+                let p00 = self.grid[i * segs + j];
+                let p01 = self.grid[i * segs + (j + 1) % segs];
+                let p10 = self.grid[(i + 1) * segs + j];
+                let p11 = self.grid[(i + 1) * segs + (j + 1) % segs];
                 self.triangle(p00, p01, p11, color, emissive, spec);
                 self.triangle(p00, p11, p10, color, emissive, spec);
             }
@@ -354,30 +373,16 @@ impl<'a> MeshBuilder<'a> {
         segs: usize,
         rings: usize,
     ) {
-        let segs = segs.max(4);
-        let rings = rings.max(3);
-        let point = |lat: f32, lon: f32| {
-            let y = lat.sin();
-            let r = lat.cos();
-            let p = Vec3::new(r * lon.cos(), y, r * lon.sin()) * radius + center;
-            (p, (p - center) / radius.max(Vec3::splat(1e-4)))
-        };
-        for i in 0..rings {
-            let lat0 =
-                -std::f32::consts::FRAC_PI_2 + std::f32::consts::PI * (i as f32 / rings as f32);
-            let lat1 = -std::f32::consts::FRAC_PI_2
-                + std::f32::consts::PI * ((i + 1) as f32 / rings as f32);
-            for j in 0..segs {
-                let lon0 = std::f32::consts::TAU * (j as f32 / segs as f32);
-                let lon1 = std::f32::consts::TAU * ((j + 1) as f32 / segs as f32);
-                let a = point(lat0, lon0);
-                let b = point(lat1, lon0);
-                let c = point(lat1, lon1);
-                let d = point(lat0, lon1);
-                self.triangle(a, b, c, color, emissive, spec);
-                self.triangle(a, c, d, color, emissive, spec);
-            }
-        }
+        self.ellipsoid(
+            center,
+            radius,
+            glam::Quat::IDENTITY,
+            color,
+            emissive,
+            spec,
+            segs,
+            rings,
+        );
     }
 
     /// Cylinder along +Y centered at origin, transformed by `xf`.
