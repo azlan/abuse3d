@@ -693,19 +693,19 @@ fn push_hud(scene: &mut Scene, world: &World, aspect: f32) {
         let a = ((8.0 - world.time) / 3.0).clamp(0.0, 1.0) * 0.85;
         crate::game::font::text_centered(
             hud,
-            "A D MOVE   SPACE JUMP   MOUSE AIM",
+            "A D MOVE   SPACE JUMP   MOUSE AIM   LMB FIRE",
             0.5,
-            0.70,
-            0.0075,
+            0.735,
+            0.0042,
             aspect,
             [0.85, 0.9, 1.0, a],
         );
         crate::game::font::text_centered(
             hud,
-            "LMB FIRE   RMB DASH   Q E WEAPON",
+            "RMB DASH   Q E WEAPON   ESC PAUSE",
             0.5,
-            0.765,
-            0.0075,
+            0.762,
+            0.0042,
             aspect,
             [0.85, 0.9, 1.0, a],
         );
