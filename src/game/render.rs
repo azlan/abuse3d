@@ -873,6 +873,24 @@ pub fn pause_overlay(scene: &mut Scene, aspect: f32, sel: usize) {
     );
 }
 
+/// Debug readout toggled with F1: smoothed FPS and frame time, top-left.
+pub fn fps_overlay(scene: &mut Scene, fps: f32, frame_ms: f32, aspect: f32) {
+    let hud = &mut scene.hud;
+    let label = format!("{fps:.0} FPS   {frame_ms:.1} MS");
+    let px = 0.0045;
+    let (x, y) = (0.012, 0.022);
+    let w = crate::game::font::width(&label, px, aspect);
+    hud_rect(
+        hud,
+        x - 0.005,
+        y - 0.005,
+        w + 0.010,
+        px * 7.0 + 0.010,
+        [0.0, 0.0, 0.0, 0.5],
+    );
+    crate::game::font::text(hud, &label, x, y, px, aspect, [0.55, 1.0, 0.65, 0.95]);
+}
+
 pub fn title_overlay(scene: &mut Scene, aspect: f32, t: f32) {
     scene.hud.clear();
     let hud = &mut scene.hud;
@@ -941,7 +959,7 @@ pub fn title_overlay(scene: &mut Scene, aspect: f32, t: f32) {
     );
     crate::game::font::text_centered(
         hud,
-        "F6 F7 VOLUME   F8 F9 MOUSE SENSITIVITY",
+        "F1 FPS   F6 F7 VOLUME   F8 F9 MOUSE SENSITIVITY",
         0.5,
         0.735,
         0.0050,

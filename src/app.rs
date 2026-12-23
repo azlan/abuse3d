@@ -123,6 +123,10 @@ struct App {
     key_down: bool,
     mouse_fire: bool,
     mouse_alt: bool,
+    /// F1 debug overlay: smoothed frames per second and frame time in ms.
+    show_fps: bool,
+    fps: f32,
+    frame_ms: f32,
 }
 
 #[derive(Default)]
@@ -181,6 +185,9 @@ impl App {
             key_down: false,
             mouse_fire: false,
             mouse_alt: false,
+            show_fps: false,
+            fps: 0.0,
+            frame_ms: 0.0,
         }
     }
 
@@ -246,8 +253,20 @@ impl App {
 
     fn update(&mut self) {
         let now = Instant::now();
-        let dt = (now - self.last).as_secs_f32().min(0.1);
+        let raw_dt = (now - self.last).as_secs_f32();
+        let dt = raw_dt.min(0.1);
         self.last = now;
+        // Smooth the FPS / frame-time readout so it stays legible.
+        if raw_dt > 0.0 && raw_dt < 1.0 {
+            let (fps, ms) = (1.0 / raw_dt, raw_dt * 1000.0);
+            if self.fps == 0.0 {
+                self.fps = fps;
+                self.frame_ms = ms;
+            } else {
+                self.fps += (fps - self.fps) * 0.08;
+                self.frame_ms += (ms - self.frame_ms) * 0.08;
+            }
+        }
         let pad = self.poll_pad();
         if self.title {
             if pad.start_edge || pad.south_edge {
@@ -339,6 +358,14 @@ impl App {
         self.scene.clear();
         self.scene.camera.aspect = screen.x / screen.y;
         render::build(&self.world, &mut self.scene, screen);
+        if self.show_fps {
+            render::fps_overlay(
+                &mut self.scene,
+                self.fps,
+                self.frame_ms,
+                screen.x / screen.y,
+            );
+        }
         self.scene.cursor = Some(self.mouse);
 
         if self.title {
@@ -418,6 +445,7 @@ impl App {
                 KeyCode::Digit2 => self.input.select = 1,
                 KeyCode::Digit3 => self.input.select = 2,
                 KeyCode::Digit4 => self.input.select = 3,
+                KeyCode::F1 => self.show_fps = !self.show_fps,
                 KeyCode::F6 => {
                     self.audio.set_volume(self.audio.volume() - 0.1);
                     self.persist();
