@@ -76,7 +76,7 @@ fn palette(hurt: f32) -> Pal {
 }
 
 fn ball(mb: &mut MeshBuilder, center: Vec3, radii: Vec3, rot: Quat, color: Vec4, spec: f32) {
-    mb.ellipsoid(center, radii, rot, color, 0.0, spec, 14, 10);
+    mb.ellipsoid(center, radii, rot, color, 0.0, spec, 10, 7);
 }
 
 fn capsule(
@@ -89,7 +89,7 @@ fn capsule(
     spec: f32,
     segs: usize,
 ) {
-    mb.capsule(a, b, ra, rb, color, 0.0, spec, segs);
+    mb.capsule(a, b, ra, rb, color, 0.0, spec, segs.min(8));
 }
 
 /// 3D two-bone IK: returns the middle joint position. `bend` selects which
@@ -319,8 +319,8 @@ pub fn build_player(mb: &mut MeshBuilder, p: &Player) {
             pal.hair_dk,
             0.0,
             0.2,
-            16,
-            10,
+            11,
+            7,
         );
     } else {
         let hp = |lx: f32, ly: f32, lz: f32| head + q * Vec3::new(lx, ly, lz);
@@ -332,8 +332,8 @@ pub fn build_player(mb: &mut MeshBuilder, p: &Player) {
             pal.skin,
             0.0,
             0.2,
-            18,
             12,
+            8,
         );
         ball(
             mb,
@@ -363,8 +363,8 @@ pub fn build_player(mb: &mut MeshBuilder, p: &Player) {
                 pal.dark,
                 0.0,
                 0.1,
-                12,
-                7,
+                9,
+                6,
             );
             mb.ellipsoid(
                 hp(0.114, 0.017, s * 0.068),
@@ -373,8 +373,8 @@ pub fn build_player(mb: &mut MeshBuilder, p: &Player) {
                 pal.amber,
                 0.8,
                 0.4,
-                12,
-                7,
+                9,
+                6,
             );
         }
         // Mandible tusks flanking the mouth.
@@ -421,8 +421,8 @@ pub fn build_player(mb: &mut MeshBuilder, p: &Player) {
         pal.hair,
         0.0,
         0.22,
-        18,
         12,
+        8,
     );
     let strand = |mb: &mut MeshBuilder, a: Vec3, b: Vec3, ra: f32, rb: f32, col: Vec4| {
         capsule(
@@ -933,8 +933,8 @@ pub fn build_player(mb: &mut MeshBuilder, p: &Player) {
                 pal.metal_dk,
                 0.0,
                 0.6,
-                12,
-                8,
+                9,
+                6,
             );
             part(
                 mb,
@@ -1172,8 +1172,8 @@ fn build_dead(mb: &mut MeshBuilder, origin: Vec3, f: f32, pal: &Pal) {
         pal.vest,
         0.0,
         0.34,
-        16,
-        10,
+        11,
+        7,
     );
     ball(
         mb,
@@ -1449,8 +1449,8 @@ fn build_flyer(mb: &mut MeshBuilder, e: &Enemy) {
             pal.shell,
             0.0,
             0.4,
-            12,
-            7,
+            9,
+            6,
         );
     }
     // One big eye.
@@ -1471,8 +1471,8 @@ fn build_flyer(mb: &mut MeshBuilder, e: &Enemy) {
         pal.eye,
         glow,
         0.2,
-        10,
-        6,
+        8,
+        5,
     );
     // Crown spikes and dangling tentacles.
     for i in 0..3 {
@@ -1542,8 +1542,8 @@ fn build_turret(mb: &mut MeshBuilder, e: &Enemy) {
         pal.metal,
         0.0,
         0.7,
-        16,
-        10,
+        11,
+        7,
     );
     ball(
         mb,
@@ -1572,8 +1572,8 @@ fn build_turret(mb: &mut MeshBuilder, e: &Enemy) {
         eye_col,
         0.7 + charge * 3.0 + e.burst_left as f32,
         0.3,
-        10,
-        7,
+        8,
+        5,
     );
     // Antenna with a blinking tip.
     let top = head + Vec3::new(-f * 0.10, 0.42, -0.06);
@@ -1588,7 +1588,7 @@ fn build_turret(mb: &mut MeshBuilder, e: &Enemy) {
         6,
     );
     let blink = if (e.walk * 3.0).sin() > 0.2 { 1.6 } else { 0.2 };
-    mb.sphere(top, Vec3::splat(0.028), pal.eye, blink, 0.2, 8, 5);
+    mb.sphere(top, Vec3::splat(0.028), pal.eye, blink, 0.2, 6, 4);
 }
 
 fn build_walker(mb: &mut MeshBuilder, e: &Enemy) {
@@ -1753,8 +1753,8 @@ fn build_walker(mb: &mut MeshBuilder, e: &Enemy) {
             core_col,
             0.7 + e.attack_anim * 2.0,
             0.2,
-            10,
-            7,
+            8,
+            5,
         );
     }
 
@@ -1770,8 +1770,8 @@ fn build_walker(mb: &mut MeshBuilder, e: &Enemy) {
             pal.eye,
             0.35 + e.attack_anim * 2.0,
             0.2,
-            8,
-            5,
+            6,
+            4,
         );
     }
 

@@ -116,7 +116,10 @@ fn push_level(scene: &mut Scene, world: &World) {
         ));
     }
 
-    let mut mesh_verts = Vec::new();
+    // Build into the scene's existing mesh buffer (kept across frames) so the
+    // per-frame vertices are neither reallocated nor copied afterwards.
+    let mut mesh_verts = std::mem::take(&mut scene.mesh);
+    mesh_verts.clear();
     let mut mesh = crate::gfx::mesh::MeshBuilder::new(&mut mesh_verts);
     for r in 0..level.h as i32 {
         for c in 0..level.w as i32 {
@@ -349,7 +352,7 @@ fn push_level(scene: &mut Scene, world: &World) {
         }
     }
     drop(mesh);
-    scene.mesh.extend(mesh_verts);
+    scene.mesh = mesh_verts;
 }
 
 fn push_pickups(scene: &mut Scene, world: &World) {
@@ -425,14 +428,15 @@ fn blob_shadow(mesh: &mut crate::gfx::mesh::MeshBuilder, level: &Level, pos: Vec
         Vec4::new(0.0, 0.0, 0.0, 0.42),
         0.0,
         0.0,
-        12,
-        6,
+        8,
+        4,
     );
 }
 
 fn push_entities(scene: &mut Scene, world: &World) {
     // Character and creature meshes.
     {
+        let cam = scene.camera;
         let mut mesh = scene.mesh_builder();
         if !world.player.dead {
             blob_shadow(
@@ -448,8 +452,16 @@ fn push_entities(scene: &mut Scene, world: &World) {
             }
         }
         character::build_player(&mut mesh, &world.player);
+        // Only build creature meshes for enemies inside (or near) the view;
+        // most of a level's enemies are off screen at any time.
+        let half_h = cam.eye.z * (cam.fov_y * 0.5).tan() + 2.0;
+        let half_w = half_h * cam.aspect + 2.0;
+        let vc = cam.target.truncate();
         for e in &world.enemies {
-            character::build_enemy(&mut mesh, e);
+            let c = e.center();
+            if (c.x - vc.x).abs() <= half_w && (c.y - vc.y).abs() <= half_h {
+                character::build_enemy(&mut mesh, e);
+            }
         }
 
         // Projectiles with velocity streaks.
@@ -492,8 +504,8 @@ fn push_entities(scene: &mut Scene, world: &World) {
                 col,
                 t * 0.35,
                 0.05,
-                8,
-                5,
+                6,
+                4,
             );
         }
     }
@@ -888,4 +900,52 @@ pub fn build(world: &World, scene: &mut Scene, screen: Vec2) {
     push_pickups(scene, world);
     push_lights(scene, world);
     push_hud(scene, world, aspect);
+}
+
+#[cfg(test)]
+mod bench {
+    use super::*;
+    use crate::game::input::InputState;
+
+    /// Run with: cargo test --release bench_frame -- --ignored --nocapture
+    #[test]
+    #[ignore]
+    fn bench_frame() {
+        let screen = Vec2::new(1280.0, 720.0);
+        let mut world = World::new(crate::headless::campaign());
+        let mut input = InputState::default();
+        input.mouse_ndc = Vec2::new(0.3, 0.1);
+        input.right = true;
+        input.fire = true;
+        let mut scene = Scene::new(16.0 / 9.0);
+        // Warm up (also exercises capacity reuse).
+        for i in 0..600 {
+            input.jump = i % 40 < 10;
+            world.update(1.0 / 120.0, &input, screen);
+            world.events.clear();
+            scene.clear();
+            build(&world, &mut scene, screen);
+        }
+        let frames = 600;
+        let t0 = std::time::Instant::now();
+        for i in 0..frames {
+            input.jump = i % 40 < 10;
+            world.update(1.0 / 120.0, &input, screen);
+            world.events.clear();
+            scene.clear();
+            build(&world, &mut scene, screen);
+        }
+        let per = t0.elapsed().as_secs_f64() * 1000.0 / frames as f64;
+        eprintln!(
+            "frame: {per:.3} ms  instances={}  mesh_verts={}  lights={}",
+            scene.instances.len(),
+            scene.mesh.len(),
+            scene.lights.len()
+        );
+        // Mesh vertex memory per frame (48 bytes each).
+        eprintln!(
+            "mesh upload: {:.2} MB/frame",
+            scene.mesh.len() as f64 * 48.0 / 1e6
+        );
+    }
 }
