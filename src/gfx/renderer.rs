@@ -150,6 +150,9 @@ pub struct Renderer {
 
     depth_view: wgpu::TextureView,
     headless_target: Option<(wgpu::Texture, wgpu::TextureView)>,
+    /// Time the last `render` spent blocked acquiring a surface image,
+    /// i.e. the vsync wait, so the F1 overlay can exclude it.
+    last_vsync_wait: std::time::Duration,
 }
 
 impl Renderer {
@@ -489,6 +492,7 @@ impl Renderer {
             hud_buf,
             depth_view,
             headless_target: None,
+            last_vsync_wait: std::time::Duration::ZERO,
         }
     }
 
@@ -599,7 +603,12 @@ impl Renderer {
             .surface
             .as_ref()
             .expect("windowed renderer without surface");
-        let (frame, status) = match surface.get_current_texture() {
+        // Acquiring an image blocks until the compositor/vsync releases one;
+        // time it so the F1 overlay can report render cost without it.
+        let t_wait = std::time::Instant::now();
+        let acquired = surface.get_current_texture();
+        self.last_vsync_wait = t_wait.elapsed();
+        let (frame, status) = match acquired {
             wgpu::CurrentSurfaceTexture::Success(t) => (t, RenderStatus::Ok),
             wgpu::CurrentSurfaceTexture::Suboptimal(t) => (t, RenderStatus::Suboptimal),
             wgpu::CurrentSurfaceTexture::Timeout => return RenderStatus::Timeout,
@@ -631,6 +640,11 @@ impl Renderer {
         self.gfx.queue.submit([encoder.finish()]);
         self.gfx.queue.present(frame);
         status
+    }
+
+    /// Wall time the last `render` spent waiting for a surface image (vsync).
+    pub fn last_vsync_wait(&self) -> std::time::Duration {
+        self.last_vsync_wait
     }
 
     fn record(

@@ -873,11 +873,12 @@ pub fn pause_overlay(scene: &mut Scene, aspect: f32, sel: usize) {
     );
 }
 
-/// Debug readout toggled with F1: FPS and frame time, averaged over the
-/// last five frames, top-left.
-pub fn fps_overlay(scene: &mut Scene, fps: f32, frame_ms: f32, aspect: f32) {
+/// Debug readout toggled with F1: FPS and frame times (render work with the
+/// vsync wait excluded, and the full frame), averaged over the last five
+/// frames, top-left.
+pub fn fps_overlay(scene: &mut Scene, fps: f32, work_ms: f32, total_ms: f32, aspect: f32) {
     let hud = &mut scene.hud;
-    let label = format!("{fps:.0} FPS   {frame_ms:.1} MS");
+    let label = format!("{fps:.0} FPS   RENDER {work_ms:.1} MS   FRAME {total_ms:.1} MS");
     let px = 0.0045;
     let (x, y) = (0.012, 0.022);
     let w = crate::game::font::width(&label, px, aspect);
@@ -924,10 +925,10 @@ pub fn title_overlay(scene: &mut Scene, aspect: f32, t: f32) {
     );
     crate::game::font::text_centered(
         hud,
-        "PRESS ENTER TO DEPLOY",
+        "CLICK OR PRESS ENTER TO DEPLOY",
         0.5,
         0.48,
-        0.010,
+        0.0085,
         aspect,
         [0.85, 0.95, 1.0, pulse],
     );
@@ -936,7 +937,7 @@ pub fn title_overlay(scene: &mut Scene, aspect: f32, t: f32) {
         "A D MOVE   SPACE JUMP   MOUSE AIM   LMB FIRE   RMB DASH",
         0.5,
         0.575,
-        0.0058,
+        0.0048,
         aspect,
         [0.75, 0.8, 0.85, 0.85],
     );

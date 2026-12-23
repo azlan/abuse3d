@@ -123,9 +123,10 @@ struct App {
     key_down: bool,
     mouse_fire: bool,
     mouse_alt: bool,
-    /// F1 debug overlay: frame times of the last few frames (seconds).
+    /// F1 debug overlay: per-frame (work, total) times of the last few
+    /// frames in seconds. Work excludes the vsync wait.
     show_fps: bool,
-    frame_samples: [f32; 5],
+    frame_samples: [(f32, f32); 5],
     frame_next: usize,
     frame_count: usize,
 }
@@ -187,7 +188,7 @@ impl App {
             mouse_fire: false,
             mouse_alt: false,
             show_fps: false,
-            frame_samples: [0.0; 5],
+            frame_samples: [(0.0, 0.0); 5],
             frame_next: 0,
             frame_count: 0,
         }
@@ -258,12 +259,6 @@ impl App {
         let raw_dt = (now - self.last).as_secs_f32();
         let dt = raw_dt.min(0.1);
         self.last = now;
-        // Keep the last five frame times for the F1 readout.
-        if raw_dt > 0.0 && raw_dt < 1.0 {
-            self.frame_samples[self.frame_next] = raw_dt;
-            self.frame_next = (self.frame_next + 1) % self.frame_samples.len();
-            self.frame_count = (self.frame_count + 1).min(self.frame_samples.len());
-        }
         let pad = self.poll_pad();
         if self.title {
             if pad.start_edge || pad.south_edge {
@@ -357,9 +352,18 @@ impl App {
         render::build(&self.world, &mut self.scene, screen);
         if self.show_fps {
             let n = self.frame_count.max(1);
-            let avg = self.frame_samples[..n].iter().sum::<f32>() / n as f32;
-            let fps = if avg > 0.0 { 1.0 / avg } else { 0.0 };
-            render::fps_overlay(&mut self.scene, fps, avg * 1000.0, screen.x / screen.y);
+            let (work, total) = self.frame_samples[..n]
+                .iter()
+                .fold((0.0f32, 0.0f32), |(w, t), (w1, t1)| (w + w1, t + t1));
+            let (work, total) = (work / n as f32, total / n as f32);
+            let fps = if work > 0.0 { 1.0 / work } else { 0.0 };
+            render::fps_overlay(
+                &mut self.scene,
+                fps,
+                work * 1000.0,
+                total * 1000.0,
+                screen.x / screen.y,
+            );
         }
         self.scene.cursor = Some(self.mouse);
 
@@ -507,8 +511,23 @@ impl ApplicationHandler for App {
                 }
             }
             WindowEvent::RedrawRequested => {
+                let t0 = Instant::now();
                 self.update();
                 self.render();
+                // F1 readout: the frame's real cost, minus the vsync wait
+                // that surface acquisition spent blocking.
+                let wait = self
+                    .renderer
+                    .as_ref()
+                    .map(|r| r.last_vsync_wait())
+                    .unwrap_or_default();
+                let total = t0.elapsed().as_secs_f32();
+                let work = (total - wait.as_secs_f32()).max(0.0);
+                if total > 0.0 && total < 1.0 {
+                    self.frame_samples[self.frame_next] = (work, total);
+                    self.frame_next = (self.frame_next + 1) % self.frame_samples.len();
+                    self.frame_count = (self.frame_count + 1).min(self.frame_samples.len());
+                }
                 if self.quit {
                     event_loop.exit();
                 }
@@ -524,8 +543,15 @@ impl ApplicationHandler for App {
                 let pressed = state == ElementState::Pressed;
                 match button {
                     MouseButton::Left => {
-                        self.input.fire = pressed;
-                        self.mouse_fire = pressed;
+                        if pressed && self.title {
+                            // Clicking also deploys, like Enter.
+                            self.title = false;
+                            self.last = Instant::now();
+                            self.audio.play(Sfx::Click);
+                        } else {
+                            self.input.fire = pressed;
+                            self.mouse_fire = pressed;
+                        }
                     }
                     MouseButton::Right => {
                         self.input.alt = pressed;
