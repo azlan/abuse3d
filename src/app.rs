@@ -14,7 +14,7 @@ use crate::game::input::InputState;
 use crate::game::render;
 use crate::game::world::World;
 use crate::gfx::renderer::{RenderStatus, Renderer};
-use crate::gfx::scene::{HudQuad, Scene};
+use crate::gfx::scene::Scene;
 use crate::headless::campaign;
 
 /// Persistent settings + campaign progress, stored as key=value lines.
@@ -101,7 +101,13 @@ struct App {
     /// Mouse position in window space, normalized 0..1 with origin top-left.
     mouse: Vec2,
     paused: bool,
+    /// Pause menu selection: 0 = Resume, 1 = Quit.
+    pause_sel: usize,
+    /// Set by the pause menu's Quit option; the event loop exits next tick.
+    quit: bool,
     title: bool,
+    pad_prev_up: bool,
+    pad_prev_down: bool,
     jump_up: bool,
     jump_space: bool,
     audio: Audio,
@@ -132,6 +138,8 @@ struct PadState {
     start_edge: bool,
     south_edge: bool,
     west_edge: bool,
+    up_edge: bool,
+    down_edge: bool,
 }
 
 impl App {
@@ -153,7 +161,11 @@ impl App {
             accumulator: 0.0,
             mouse: Vec2::new(0.6, 0.45),
             paused: false,
+            pause_sel: 0,
+            quit: false,
             title: true,
+            pad_prev_up: false,
+            pad_prev_down: false,
             jump_up: false,
             jump_space: false,
             audio: Audio::new(settings.volume),
@@ -222,9 +234,13 @@ impl App {
         st.start_edge = start && !self.pad_prev_start;
         st.west_edge = west && !self.pad_prev_west;
         st.south_edge = st.jump && !self.pad_prev_south;
+        st.up_edge = st.up && !self.pad_prev_up;
+        st.down_edge = st.down && !self.pad_prev_down;
         self.pad_prev_start = start;
         self.pad_prev_west = west;
         self.pad_prev_south = st.jump;
+        self.pad_prev_up = st.up;
+        self.pad_prev_down = st.down;
         st
     }
 
@@ -242,9 +258,24 @@ impl App {
             return;
         }
         if pad.start_edge {
+            // Toggle; entering the menu always highlights Resume.
             self.paused = !self.paused;
+            self.pause_sel = 0;
+            self.audio.play(Sfx::Click);
         }
         if self.paused {
+            if pad.up_edge || pad.down_edge {
+                self.pause_sel = 1 - self.pause_sel;
+                self.audio.play(Sfx::Click);
+            }
+            if pad.south_edge {
+                if self.pause_sel == 0 {
+                    self.paused = false;
+                } else {
+                    self.quit = true;
+                }
+                self.audio.play(Sfx::Click);
+            }
             return;
         }
         // Merge keyboard/mouse-held state with the gamepad.
@@ -315,18 +346,7 @@ impl App {
         }
 
         if self.paused {
-            self.scene.hud.push(HudQuad {
-                rect: [0.0, 0.0, 1.0, 1.0],
-                color: [0.0, 0.0, 0.0, 0.45],
-            });
-            self.scene.hud.push(HudQuad {
-                rect: [0.44, 0.46, 0.05, 0.08],
-                color: [0.9, 0.8, 0.3, 0.9],
-            });
-            self.scene.hud.push(HudQuad {
-                rect: [0.51, 0.46, 0.05, 0.08],
-                color: [0.9, 0.8, 0.3, 0.9],
-            });
+            render::pause_overlay(&mut self.scene, screen.x / screen.y, self.pause_sel);
         }
 
         match renderer.render(&self.scene) {
@@ -340,7 +360,7 @@ impl App {
 
     fn on_key(
         &mut self,
-        _event_loop: &ActiveEventLoop,
+        event_loop: &ActiveEventLoop,
         code: KeyCode,
         state: ElementState,
         repeat: bool,
@@ -356,12 +376,18 @@ impl App {
                 self.key_right = pressed;
             }
             KeyCode::KeyW | KeyCode::ArrowUp => {
+                if pressed && self.paused {
+                    self.pause_sel = 0;
+                }
                 self.input.up = pressed;
                 self.key_up = pressed;
                 self.jump_up = pressed;
                 self.input.jump = self.jump_up || self.jump_space;
             }
             KeyCode::KeyS | KeyCode::ArrowDown => {
+                if pressed && self.paused {
+                    self.pause_sel = 1;
+                }
                 self.input.down = pressed;
                 self.key_down = pressed;
             }
@@ -376,6 +402,14 @@ impl App {
                 KeyCode::Enter | KeyCode::NumpadEnter if self.title => {
                     self.title = false;
                     self.last = Instant::now();
+                    self.audio.play(Sfx::Click);
+                }
+                KeyCode::Enter | KeyCode::NumpadEnter if self.paused => {
+                    if self.pause_sel == 0 {
+                        self.paused = false;
+                    } else {
+                        event_loop.exit();
+                    }
                     self.audio.play(Sfx::Click);
                 }
                 KeyCode::KeyE => self.input.switch = 1,
@@ -401,7 +435,12 @@ impl App {
                     self.persist();
                 }
                 KeyCode::KeyR => self.input.restart = true,
-                KeyCode::KeyP | KeyCode::Escape => self.paused = !self.paused,
+                KeyCode::KeyP | KeyCode::Escape if !self.title => {
+                    // Esc is the default action: it resumes when paused.
+                    self.paused = !self.paused;
+                    self.pause_sel = 0;
+                    self.audio.play(Sfx::Click);
+                }
                 KeyCode::F11 => {
                     if let Some(w) = &self.window {
                         let full = w.fullscreen().is_some();
@@ -447,6 +486,9 @@ impl ApplicationHandler for App {
             WindowEvent::RedrawRequested => {
                 self.update();
                 self.render();
+                if self.quit {
+                    event_loop.exit();
+                }
             }
             WindowEvent::CursorMoved { position, .. } => {
                 let screen = self.screen();

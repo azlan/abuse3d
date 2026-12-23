@@ -808,6 +808,64 @@ fn push_hud(scene: &mut Scene, world: &World, aspect: f32) {
     }
 }
 
+/// Pause menu: Resume (default) or Quit, `sel` is the highlighted row.
+pub fn pause_overlay(scene: &mut Scene, aspect: f32, sel: usize) {
+    let hud = &mut scene.hud;
+    hud.push(HudQuad {
+        rect: [0.0, 0.0, 1.0, 1.0],
+        color: [0.0, 0.0, 0.0, 0.55],
+    });
+    hud.push(HudQuad {
+        rect: [0.36, 0.315, 0.28, 0.35],
+        color: [0.02, 0.025, 0.035, 0.88],
+    });
+    hud.push(HudQuad {
+        rect: [0.36, 0.315, 0.28, 0.0022],
+        color: [0.9, 0.35, 0.1, 0.9],
+    });
+    crate::game::font::text_centered(
+        hud,
+        "PAUSED",
+        0.5,
+        0.375,
+        0.010,
+        aspect,
+        [0.95, 0.6, 0.2, 1.0],
+    );
+    for (i, label) in ["RESUME", "QUIT"].iter().enumerate() {
+        let y = 0.475 + i as f32 * 0.085;
+        let selected = i == sel;
+        if selected {
+            hud.push(HudQuad {
+                rect: [0.425, y - 0.014, 0.15, 0.05],
+                color: [0.9, 0.62, 0.15, 0.22],
+            });
+        }
+        crate::game::font::text_centered(
+            hud,
+            label,
+            0.5,
+            y,
+            0.0065,
+            aspect,
+            if selected {
+                [1.0, 0.9, 0.5, 1.0]
+            } else {
+                [0.55, 0.6, 0.65, 0.9]
+            },
+        );
+    }
+    crate::game::font::text_centered(
+        hud,
+        "ESC RESUME   ENTER SELECT",
+        0.5,
+        0.625,
+        0.0045,
+        aspect,
+        [0.6, 0.66, 0.72, 0.8],
+    );
+}
+
 pub fn title_overlay(scene: &mut Scene, aspect: f32, t: f32) {
     scene.hud.clear();
     let hud = &mut scene.hud;
@@ -858,7 +916,7 @@ pub fn title_overlay(scene: &mut Scene, aspect: f32, t: f32) {
     );
     crate::game::font::text_centered(
         hud,
-        "Q E SWITCH WEAPON   R RESTART   P PAUSE",
+        "Q E SWITCH WEAPON   R RESTART   ESC PAUSE",
         0.5,
         0.635,
         0.0050,

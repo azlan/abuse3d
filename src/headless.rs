@@ -80,6 +80,9 @@ pub fn run(out: &str, frames: u32, overlay: &str, level_index: usize, at: Option
     if overlay == "title" {
         render::title_overlay(&mut scene, screen.x / screen.y, world.time);
     }
+    if overlay == "pause" {
+        render::pause_overlay(&mut scene, screen.x / screen.y, 0);
+    }
     scene.cursor = Some(Vec2::new(0.62, 0.46));
 
     let pixels = renderer.render_headless(&scene);
