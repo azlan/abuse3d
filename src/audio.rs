@@ -530,6 +530,8 @@ pub struct Audio {
     last: std::collections::HashMap<Sfx, Instant>,
     available: bool,
     music: Option<Child>,
+    sfx_on: bool,
+    music_on: bool,
 }
 
 impl Audio {
@@ -548,6 +550,8 @@ impl Audio {
             last: std::collections::HashMap::new(),
             available,
             music: None,
+            sfx_on: true,
+            music_on: true,
         };
         audio.start_music();
         audio
@@ -569,10 +573,33 @@ impl Audio {
         }
     }
 
+    /// F2: toggles sound effects. Returns whether they are now on.
+    pub fn toggle_sfx(&mut self) -> bool {
+        self.sfx_on = !self.sfx_on;
+        if !self.sfx_on {
+            for c in &mut self.children {
+                let _ = c.kill();
+            }
+            self.children.clear();
+        }
+        self.sfx_on
+    }
+
+    /// F3: toggles the music loop. Returns whether it is now on.
+    pub fn toggle_music(&mut self) -> bool {
+        self.music_on = !self.music_on;
+        if self.music_on {
+            self.start_music();
+        } else if let Some(mut c) = self.music.take() {
+            let _ = c.kill();
+        }
+        self.music_on
+    }
+
     /// Starts the looping ambient music stream through a persistent
     /// `aplay` process fed raw PCM by a writer thread.
     fn start_music(&mut self) {
-        if !self.available || self.music.is_some() || self.volume() <= 0.01 {
+        if !self.available || !self.music_on || self.music.is_some() || self.volume() <= 0.01 {
             return;
         }
         let mut child = match Command::new("aplay")
@@ -627,6 +654,9 @@ impl Audio {
     }
 
     pub fn play(&mut self, sfx: Sfx) {
+        if !self.sfx_on {
+            return;
+        }
         let volume = self.volume();
         if !self.available || volume <= 0.01 {
             return;

@@ -968,10 +968,19 @@ pub fn title_overlay(scene: &mut Scene, aspect: f32, t: f32) {
     );
     crate::game::font::text_centered(
         hud,
-        "F1 FPS   F6 F7 VOLUME   F8 F9 MOUSE SENSITIVITY",
+        "F1 FPS   F2 SFX   F3 MUSIC",
         0.5,
         0.735,
-        0.0050,
+        0.0046,
+        aspect,
+        [0.55, 0.62, 0.7, 0.8],
+    );
+    crate::game::font::text_centered(
+        hud,
+        "F6 F7 VOLUME   F8 F9 MOUSE SENSITIVITY",
+        0.5,
+        0.775,
+        0.0046,
         aspect,
         [0.55, 0.62, 0.7, 0.8],
     );

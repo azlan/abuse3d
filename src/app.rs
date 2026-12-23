@@ -452,6 +452,16 @@ impl App {
                 KeyCode::Digit3 => self.input.select = 2,
                 KeyCode::Digit4 => self.input.select = 3,
                 KeyCode::F1 => self.show_fps = !self.show_fps,
+                KeyCode::F2 => {
+                    // Toggling off is silent; toggling on gives a click.
+                    if self.audio.toggle_sfx() {
+                        self.audio.play(Sfx::Click);
+                    }
+                }
+                KeyCode::F3 => {
+                    self.audio.toggle_music();
+                    self.audio.play(Sfx::Click);
+                }
                 KeyCode::F6 => {
                     self.audio.set_volume(self.audio.volume() - 0.1);
                     self.persist();
