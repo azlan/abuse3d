@@ -873,7 +873,8 @@ pub fn pause_overlay(scene: &mut Scene, aspect: f32, sel: usize) {
     );
 }
 
-/// Debug readout toggled with F1: smoothed FPS and frame time, top-left.
+/// Debug readout toggled with F1: FPS and frame time, averaged over the
+/// last five frames, top-left.
 pub fn fps_overlay(scene: &mut Scene, fps: f32, frame_ms: f32, aspect: f32) {
     let hud = &mut scene.hud;
     let label = format!("{fps:.0} FPS   {frame_ms:.1} MS");

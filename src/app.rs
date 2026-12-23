@@ -123,10 +123,11 @@ struct App {
     key_down: bool,
     mouse_fire: bool,
     mouse_alt: bool,
-    /// F1 debug overlay: smoothed frames per second and frame time in ms.
+    /// F1 debug overlay: frame times of the last few frames (seconds).
     show_fps: bool,
-    fps: f32,
-    frame_ms: f32,
+    frame_samples: [f32; 5],
+    frame_next: usize,
+    frame_count: usize,
 }
 
 #[derive(Default)]
@@ -186,8 +187,9 @@ impl App {
             mouse_fire: false,
             mouse_alt: false,
             show_fps: false,
-            fps: 0.0,
-            frame_ms: 0.0,
+            frame_samples: [0.0; 5],
+            frame_next: 0,
+            frame_count: 0,
         }
     }
 
@@ -256,16 +258,11 @@ impl App {
         let raw_dt = (now - self.last).as_secs_f32();
         let dt = raw_dt.min(0.1);
         self.last = now;
-        // Smooth the FPS / frame-time readout so it stays legible.
+        // Keep the last five frame times for the F1 readout.
         if raw_dt > 0.0 && raw_dt < 1.0 {
-            let (fps, ms) = (1.0 / raw_dt, raw_dt * 1000.0);
-            if self.fps == 0.0 {
-                self.fps = fps;
-                self.frame_ms = ms;
-            } else {
-                self.fps += (fps - self.fps) * 0.08;
-                self.frame_ms += (ms - self.frame_ms) * 0.08;
-            }
+            self.frame_samples[self.frame_next] = raw_dt;
+            self.frame_next = (self.frame_next + 1) % self.frame_samples.len();
+            self.frame_count = (self.frame_count + 1).min(self.frame_samples.len());
         }
         let pad = self.poll_pad();
         if self.title {
@@ -359,12 +356,10 @@ impl App {
         self.scene.camera.aspect = screen.x / screen.y;
         render::build(&self.world, &mut self.scene, screen);
         if self.show_fps {
-            render::fps_overlay(
-                &mut self.scene,
-                self.fps,
-                self.frame_ms,
-                screen.x / screen.y,
-            );
+            let n = self.frame_count.max(1);
+            let avg = self.frame_samples[..n].iter().sum::<f32>() / n as f32;
+            let fps = if avg > 0.0 { 1.0 / avg } else { 0.0 };
+            render::fps_overlay(&mut self.scene, fps, avg * 1000.0, screen.x / screen.y);
         }
         self.scene.cursor = Some(self.mouse);
 
