@@ -84,7 +84,7 @@ pub fn run(out: &str, frames: u32, overlay: &str, level_index: usize, at: Option
         render::pause_overlay(&mut scene, screen.x / screen.y, 0);
     }
     if overlay == "fps" {
-        render::fps_overlay(&mut scene, 143.0, 7.0, 16.7, screen.x / screen.y);
+        render::fps_overlay(&mut scene, 60.0, 7.0, 16.7, screen.x / screen.y);
     }
     scene.cursor = Some(Vec2::new(0.62, 0.46));
 

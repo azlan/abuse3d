@@ -356,7 +356,9 @@ impl App {
                 .iter()
                 .fold((0.0f32, 0.0f32), |(w, t), (w1, t1)| (w + w1, t + t1));
             let (work, total) = (work / n as f32, total / n as f32);
-            let fps = if work > 0.0 { 1.0 / work } else { 0.0 };
+            // FPS reflects the actual presented rate (vsync-capped), while
+            // RENDER shows the true cost of the frame.
+            let fps = if total > 0.0 { 1.0 / total } else { 0.0 };
             render::fps_overlay(
                 &mut self.scene,
                 fps,
