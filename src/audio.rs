@@ -1,9 +1,14 @@
-//! Synthesized sound effects.
+//! Synthesized sound effects and music.
 //!
-//! All sounds are generated procedurally as 16-bit PCM wav data at startup
-//! (no audio assets ship with the game) and played through the system
-//! `aplay` utility as short-lived subprocesses. If `aplay` is unavailable
-//! (or there is no audio device), playback silently no-ops.
+//! All sounds are generated procedurally as 16-bit PCM at startup (no audio
+//! assets ship with the game) and played through the system `aplay` utility.
+//! If `aplay` is unavailable (or there is no audio device), playback silently
+//! no-ops.
+//!
+//! The sound design takes its cues from the original Abuse assets (studied,
+//! not sampled): short noisy transients with a deep pitched body for weapons,
+//! descending "zap" leads for alien fire, and a slow, dark, layered music bed
+//! with pads, bells and a driving bass pulse.
 
 use std::io::Write;
 use std::process::{Child, Command, Stdio};
@@ -43,69 +48,325 @@ impl Rng {
     }
 }
 
+/// One voice in a layered effect.
+struct Layer {
+    /// 0 = sine, 1 = saw, 2 = square, 3 = noise.
+    wave: u8,
+    f0: f32,
+    f1: f32,
+    /// Exponential pitch-envelope rate (higher = faster glide to `f1`).
+    fdecay: f32,
+    amp: f32,
+    /// Exponential amplitude decay rate.
+    decay: f32,
+    /// Amount of white noise mixed into the oscillator.
+    noise: f32,
+    /// Lowpass cutoff sweep, exponentially decaying from lp0 toward lp1.
+    lp0: f32,
+    lp1: f32,
+    lpdecay: f32,
+    /// Offset in seconds before this layer starts.
+    delay: f32,
+}
+
+const fn l(
+    wave: u8,
+    f0: f32,
+    f1: f32,
+    fdecay: f32,
+    amp: f32,
+    decay: f32,
+    lp0: f32,
+    lp1: f32,
+    lpdecay: f32,
+) -> Layer {
+    Layer {
+        wave,
+        f0,
+        f1,
+        fdecay,
+        amp,
+        decay,
+        noise: 0.0,
+        lp0,
+        lp1,
+        lpdecay,
+        delay: 0.0,
+    }
+}
+
+const fn nz(amp: f32, decay: f32, lp0: f32, lp1: f32, lpdecay: f32) -> Layer {
+    l(3, 0.0, 0.0, 0.0, amp, decay, lp0, lp1, lpdecay)
+}
+
+impl Layer {
+    const fn then(mut self, delay: f32) -> Self {
+        self.delay = delay;
+        self
+    }
+
+    const fn gritty(mut self, noise: f32) -> Self {
+        self.noise = noise;
+        self
+    }
+}
+
+/// Renders a layered effect into mono samples, with a feedback echo tail.
+fn render_layers(layers: &[Layer], dur: f32, echo: Option<(f32, f32)>) -> Vec<f32> {
+    let n = (dur * RATE as f32) as usize;
+    let mut out = vec![0.0f32; n];
+    let mut rng = Rng(0x2545_f491);
+    for lay in layers {
+        let start = (lay.delay * RATE as f32) as usize;
+        let mut phase = 0.0f32;
+        let mut lp = 0.0f32;
+        let mut lp2 = 0.0f32;
+        for i in start..n {
+            let t = (i - start) as f32 / RATE as f32;
+            let freq = lay.f1 + (lay.f0 - lay.f1) * (-t * lay.fdecay).exp();
+            phase += freq / RATE as f32;
+            let cyc = phase.fract();
+            let osc = match lay.wave {
+                0 => (2.0 * std::f32::consts::PI * cyc).sin(),
+                1 => cyc * 2.0 - 1.0,
+                2 => {
+                    if cyc < 0.5 {
+                        1.0
+                    } else {
+                        -1.0
+                    }
+                }
+                _ => 0.0,
+            };
+            let noise = rng.next();
+            let sig = if lay.wave == 3 {
+                noise
+            } else {
+                osc * (1.0 - lay.noise) + noise * lay.noise
+            };
+            let cutoff = if lay.lpdecay >= 0.0 {
+                lay.lp1 + (lay.lp0 - lay.lp1) * (-t * lay.lpdecay).exp()
+            } else {
+                // Negative rate = rising sweep toward lp1.
+                lay.lp0 + (lay.lp1 - lay.lp0) * (1.0 - (t * lay.lpdecay).exp())
+            }
+            .max(30.0);
+            let k = (1.0 - (-std::f32::consts::TAU * cutoff / RATE as f32).exp()).clamp(0.0, 1.0);
+            lp += (sig - lp) * k;
+            lp2 += (lp - lp2) * k;
+            let env = (-t * lay.decay).exp() * lay.amp;
+            out[i] += lp2 * env;
+        }
+    }
+    if let Some((dsec, gain)) = echo {
+        let d = (dsec * RATE as f32) as usize;
+        if d > 0 && d < n {
+            for i in d..n {
+                let e = out[i - d] * gain;
+                out[i] += e;
+            }
+        }
+    }
+    // Soft clip for punch, then tame the level.
+    for s in &mut out {
+        *s = (*s * 1.4).tanh() * 0.9;
+    }
+    out
+}
+
+fn sfx_samples(sfx: Sfx) -> (Vec<f32>, f32) {
+    match sfx {
+        Sfx::ShotPistol => (
+            render_layers(
+                &[
+                    l(2, 950.0, 180.0, 22.0, 0.5, 22.0, 4500.0, 800.0, 20.0).gritty(0.3),
+                    nz(0.5, 38.0, 3600.0, 1100.0, 26.0),
+                    l(0, 140.0, 70.0, 16.0, 0.55, 14.0, 600.0, 200.0, 8.0),
+                ],
+                0.16,
+                None,
+            ),
+            0.75,
+        ),
+        Sfx::ShotShotgun => (
+            render_layers(
+                &[
+                    nz(0.9, 5.0, 1500.0, 260.0, 4.5),
+                    l(0, 120.0, 45.0, 10.0, 0.85, 6.0, 900.0, 150.0, 5.0),
+                    l(1, 240.0, 70.0, 9.0, 0.30, 9.0, 1800.0, 300.0, 6.0),
+                ],
+                0.45,
+                Some((0.11, 0.30)),
+            ),
+            1.0,
+        ),
+        Sfx::ShotPlasma => (
+            render_layers(
+                &[
+                    l(0, 1500.0, 300.0, 13.0, 0.5, 12.0, 6000.0, 900.0, 10.0),
+                    l(2, 720.0, 200.0, 9.0, 0.22, 15.0, 3200.0, 600.0, 12.0).gritty(0.2),
+                    nz(0.22, 26.0, 6500.0, 2200.0, 18.0),
+                ],
+                0.24,
+                Some((0.055, 0.28)),
+            ),
+            0.8,
+        ),
+        Sfx::ShotGrenade => (
+            render_layers(
+                &[
+                    l(0, 190.0, 60.0, 12.0, 0.7, 10.0, 900.0, 180.0, 8.0),
+                    nz(0.45, 16.0, 1600.0, 350.0, 12.0),
+                    nz(0.18, 40.0, 2600.0, 1200.0, 30.0),
+                ],
+                0.22,
+                None,
+            ),
+            0.9,
+        ),
+        Sfx::EnemyShot => (
+            render_layers(
+                &[
+                    l(1, 1050.0, 380.0, 9.0, 0.34, 9.0, 2800.0, 700.0, 8.0),
+                    nz(0.2, 22.0, 3400.0, 900.0, 16.0),
+                ],
+                0.20,
+                Some((0.07, 0.22)),
+            ),
+            0.6,
+        ),
+        Sfx::Hit => (
+            render_layers(
+                &[
+                    nz(0.5, 55.0, 4200.0, 2000.0, 40.0),
+                    l(2, 1800.0, 900.0, 40.0, 0.25, 40.0, 4000.0, 1500.0, 30.0),
+                ],
+                0.06,
+                None,
+            ),
+            0.55,
+        ),
+        Sfx::Kill => (
+            render_layers(
+                &[
+                    l(1, 820.0, 110.0, 7.0, 0.5, 7.0, 2600.0, 400.0, 6.0),
+                    nz(0.5, 8.0, 2400.0, 380.0, 7.0),
+                ],
+                0.40,
+                Some((0.09, 0.30)),
+            ),
+            0.8,
+        ),
+        Sfx::Hurt => (
+            render_layers(
+                &[
+                    l(1, 250.0, 80.0, 5.0, 0.6, 8.0, 1000.0, 300.0, 6.0),
+                    nz(0.25, 11.0, 900.0, 350.0, 9.0),
+                ],
+                0.30,
+                None,
+            ),
+            0.85,
+        ),
+        Sfx::Jump => (
+            render_layers(
+                &[l(0, 260.0, 640.0, 16.0, 0.35, 15.0, 2200.0, 1400.0, 10.0)],
+                0.13,
+                None,
+            ),
+            0.5,
+        ),
+        Sfx::Dash => (
+            render_layers(
+                &[nz(0.9, 7.0, 300.0, 3200.0, -7.0)],
+                0.25,
+                Some((0.04, 0.2)),
+            ),
+            0.55,
+        ),
+        Sfx::Pickup => (
+            render_layers(
+                &[
+                    l(0, 660.0, 660.0, 1.0, 0.4, 6.0, 8000.0, 5000.0, 2.0),
+                    l(0, 990.0, 990.0, 1.0, 0.32, 5.0, 8000.0, 5000.0, 2.0).then(0.09),
+                ],
+                0.35,
+                Some((0.10, 0.30)),
+            ),
+            0.6,
+        ),
+        Sfx::Door => (
+            render_layers(
+                &[
+                    nz(0.45, 3.0, 420.0, 120.0, 2.5),
+                    l(1, 92.0, 70.0, 1.5, 0.28, 2.8, 500.0, 200.0, 2.0),
+                ],
+                0.5,
+                None,
+            ),
+            0.95,
+        ),
+        Sfx::Exit => (
+            render_layers(
+                &[
+                    l(0, 440.0, 880.0, 2.0, 0.4, 3.0, 9000.0, 6000.0, 1.5),
+                    l(0, 554.0, 1108.0, 2.0, 0.3, 3.0, 9000.0, 6000.0, 1.5),
+                    l(0, 660.0, 1320.0, 2.0, 0.24, 2.5, 9000.0, 6000.0, 1.5),
+                ],
+                0.8,
+                Some((0.12, 0.32)),
+            ),
+            0.7,
+        ),
+        Sfx::Death => (
+            render_layers(
+                &[
+                    l(1, 430.0, 40.0, 4.0, 0.6, 3.0, 1600.0, 300.0, 3.0),
+                    nz(0.3, 4.0, 1200.0, 250.0, 3.0),
+                ],
+                0.8,
+                Some((0.1, 0.25)),
+            ),
+            0.9,
+        ),
+        Sfx::Switch => (
+            render_layers(
+                &[l(2, 1200.0, 820.0, 50.0, 0.3, 60.0, 4000.0, 2000.0, 40.0)],
+                0.05,
+                None,
+            ),
+            0.5,
+        ),
+        Sfx::Explosion => (
+            render_layers(
+                &[
+                    nz(1.0, 3.4, 2400.0, 300.0, 2.2),
+                    l(0, 95.0, 30.0, 5.0, 0.9, 2.4, 500.0, 90.0, 2.0),
+                    nz(0.30, 8.0, 2600.0, 900.0, 5.0),
+                ],
+                0.9,
+                Some((0.13, 0.35)),
+            ),
+            1.0,
+        ),
+        Sfx::Click => (
+            render_layers(
+                &[l(2, 900.0, 700.0, 80.0, 0.3, 85.0, 4500.0, 3000.0, 60.0)],
+                0.04,
+                None,
+            ),
+            0.45,
+        ),
+    }
+}
+
 /// Builds a wav byte stream for one effect. `volume` scales amplitude.
 fn synth(sfx: Sfx, volume: f32) -> Vec<u8> {
-    let (dur, kind, f0, f1, amp): (f32, u8, f32, f32, f32) = match sfx {
-        Sfx::ShotPistol => (0.13, 0, 900.0, 180.0, 0.55),
-        Sfx::ShotShotgun => (0.32, 0, 500.0, 60.0, 0.85),
-        Sfx::ShotPlasma => (0.18, 1, 1500.0, 280.0, 0.5),
-        Sfx::ShotGrenade => (0.20, 2, 220.0, 90.0, 0.6),
-        Sfx::EnemyShot => (0.16, 1, 950.0, 480.0, 0.4),
-        Sfx::Hit => (0.06, 0, 2000.0, 900.0, 0.4),
-        Sfx::Kill => (0.35, 1, 700.0, 110.0, 0.6),
-        Sfx::Hurt => (0.22, 2, 240.0, 70.0, 0.65),
-        Sfx::Jump => (0.13, 1, 280.0, 620.0, 0.35),
-        Sfx::Dash => (0.22, 0, 600.0, 1600.0, 0.4),
-        Sfx::Pickup => (0.16, 3, 660.0, 990.0, 0.45),
-        Sfx::Door => (0.38, 0, 140.0, 90.0, 0.45),
-        Sfx::Exit => (0.55, 3, 440.0, 880.0, 0.5),
-        Sfx::Death => (0.65, 1, 420.0, 40.0, 0.6),
-        Sfx::Switch => (0.05, 2, 1200.0, 900.0, 0.35),
-        Sfx::Explosion => (0.55, 0, 160.0, 34.0, 1.0),
-        Sfx::Click => (0.05, 2, 900.0, 700.0, 0.4),
-    };
-    let n = (dur * RATE as f32) as usize;
-    let mut rng = Rng(0x9e37_79b9 ^ (sfx as u32).wrapping_mul(0x85eb_ca6b));
-    let mut samples: Vec<f32> = Vec::with_capacity(n);
-    let mut phase = 0.0f32;
-    let mut lp = 0.0f32; // one-pole lowpass state for noise smoothing
-    for i in 0..n {
-        let t = i as f32 / RATE as f32;
-        let frac = i as f32 / n.max(1) as f32;
-        let env = (1.0 - frac).powf(1.6);
-        let freq = f0 + (f1 - f0) * frac;
-        phase += freq / RATE as f32;
-        let cyc = phase.fract();
-        let noise = rng.next();
-        let sample = match kind {
-            0 => {
-                // Noise burst with a low thump underneath.
-                lp += (noise - lp) * (0.5 - frac * 0.3);
-                let thump = (2.0 * std::f32::consts::PI * cyc).sin() * (1.0 - frac);
-                (lp * 0.8 + thump * 0.5) * amp * env
-            }
-            1 => {
-                // Sweeping square/sine lead.
-                let sq = if cyc < 0.5 { 1.0 } else { -1.0 };
-                let sn = (2.0 * std::f32::consts::PI * cyc).sin();
-                (sq * 0.45 + sn * 0.55) * amp * env
-            }
-            2 => {
-                // Saw-ish blip.
-                let saw = cyc * 2.0 - 1.0;
-                saw * amp * env
-            }
-            _ => {
-                // Two-note chime (pickup / exit).
-                let f = if frac < 0.45 { f0 } else { f1 };
-                let sn = (2.0 * std::f32::consts::PI * f * t).sin();
-                let harm = (2.0 * std::f32::consts::PI * f * 2.0 * t).sin() * 0.3;
-                (sn + harm) * amp * (1.0 - frac * 0.5)
-            }
-        };
-        samples.push(sample.clamp(-1.0, 1.0) * volume);
-    }
-    // Wrap as a mono 16-bit wav.
+    let (samples, gain) = sfx_samples(sfx);
+    wav(&samples, volume * gain)
+}
+
+fn wav(samples: &[f32], volume: f32) -> Vec<u8> {
     let mut out = Vec::with_capacity(44 + samples.len() * 2);
     let data_len = (samples.len() * 2) as u32;
     out.extend_from_slice(b"RIFF");
@@ -121,65 +382,144 @@ fn synth(sfx: Sfx, volume: f32) -> Vec<u8> {
     out.extend_from_slice(b"data");
     out.extend_from_slice(&data_len.to_le_bytes());
     for s in samples {
-        out.extend_from_slice(&((s * 32767.0) as i16).to_le_bytes());
+        out.extend_from_slice(&((s.clamp(-1.0, 1.0) * volume * 32767.0) as i16).to_le_bytes());
     }
     out
 }
 
-/// Generates a seamless 24-second dark ambient loop as mono 16-bit samples:
-/// slow minor-key pads (Am - F - C - G) with a sub pulse and filtered wind.
-/// The final second is crossfaded into the first so the loop wraps cleanly.
+/// Seamless 24-second music loop (80 BPM, 8 bars): dark pads over an
+/// Am-F-C-G progression, a pulsing bass, a quiet arp, soft kick and hats,
+/// and a sparse bell motif - the same brooding, layered feel as the original
+/// soundtrack, generated from scratch.
 fn generate_music_loop() -> Vec<i16> {
-    let total = (RATE * 24) as usize;
-    let seg_len = total / 4;
-    let roots = [110.0f32, 87.31, 130.81, 98.0]; // A2 F2 C3 G2
-    let mut rng = Rng(0x51ab_3c9d);
-    let mut lp = 0.0f32;
-    let mut samples = vec![0.0f32; total];
-    for i in 0..total {
-        let t = i as f32 / RATE as f32;
-        let seg = (i / seg_len).min(3);
-        let root = roots[seg];
-        let lt = (i % seg_len) as f32 / seg_len as f32;
-        // Per-segment fade in/out avoids clicks between chords.
-        let env = (lt * 12.0).min(1.0) * ((1.0 - lt) * 12.0).min(1.0);
-        let mut v = 0.0f32;
-        for (mult, amp) in [(1.0f32, 0.20f32), (1.5, 0.10), (2.0, 0.07), (3.02, 0.03)] {
-            let f = root * mult;
-            v += (2.0 * std::f32::consts::PI * f * t).sin() * amp;
-            // Slight detune shimmer on the root.
-            if mult == 1.0 {
-                v += (2.0 * std::f32::consts::PI * f * 1.006 * t).sin() * amp * 0.6;
+    const BPM: f32 = 80.0;
+    const BARS: usize = 8;
+    let beat = 60.0 / BPM; // 0.75s
+    let bar = beat * 4.0; // 3s
+    let loop_secs = bar * BARS as f32; // 24s
+    let fade = 1.0f32;
+    let total = ((loop_secs + fade) * RATE as f32) as usize;
+    let loop_n = (loop_secs * RATE as f32) as usize;
+    let mut out = vec![0.0f32; total];
+
+    // Chords (two bars each): Am, F, C, G.
+    let chords: [(f32, [f32; 3]); 4] = [
+        (110.00, [110.00, 130.81, 164.81]), // A2 C3 E3
+        (87.31, [87.31, 110.00, 130.81]),   // F2 A2 C3
+        (130.81, [130.81, 164.81, 196.00]), // C3 E3 G3
+        (98.00, [98.00, 123.47, 146.83]),   // G2 B2 D3
+    ];
+
+    fn add_note(out: &mut [f32], start: f32, dur: f32, f: f32, amp: f32, decay: f32, wave: u8) {
+        let s0 = (start * RATE as f32) as usize;
+        let nlen = ((dur + 0.35) * RATE as f32) as usize; // let the tail ring
+        let mut phase = 0.0f32;
+        let mut lp = 0.0f32;
+        for i in 0..nlen {
+            let idx = s0 + i;
+            if idx >= out.len() {
+                break;
+            }
+            let t = i as f32 / RATE as f32;
+            phase += f / RATE as f32;
+            let cyc = phase.fract();
+            let raw = match wave {
+                0 => (2.0 * std::f32::consts::PI * cyc).sin(),
+                1 => cyc * 2.0 - 1.0,
+                _ => {
+                    if cyc < 0.5 {
+                        1.0
+                    } else {
+                        -1.0
+                    }
+                }
+            };
+            // Gentle lowpass keeps the mix dark instead of buzzy.
+            lp += (raw - lp) * 0.25;
+            let osc = if wave == 0 { raw } else { lp };
+            // Fast attack, exponential decay, and a release at the end.
+            let attack = (t / 0.012).min(1.0);
+            let release = ((dur + 0.35 - t) / 0.3).clamp(0.0, 1.0);
+            out[idx] += osc * amp * attack * release * (-t * decay).exp();
+        }
+    }
+
+    for b in 0..BARS {
+        let (root, chord) = chords[(b / 2) % 4];
+        let t0 = b as f32 * bar;
+        // Pad: sustained chord tones with slow swell.
+        for (k, f) in chord.iter().enumerate() {
+            let amp = 0.055 - k as f32 * 0.008;
+            add_note(&mut out, t0, bar - 0.1, *f, amp, 0.4, 0);
+            add_note(&mut out, t0, bar - 0.1, f * 1.004, amp * 0.7, 0.4, 0);
+        }
+        // Bass: driving eighths on the root with an octave lift.
+        for e in 0..8 {
+            let f = if e % 4 == 3 { root * 2.0 } else { root };
+            add_note(
+                &mut out,
+                t0 + e as f32 * beat * 0.5,
+                beat * 0.4,
+                f,
+                0.16,
+                5.0,
+                1,
+            );
+        }
+        // Arp: quiet sixteenths through the chord, second bar only.
+        if b % 2 == 1 {
+            for i in 0..16 {
+                let f = chord[i % 3] * 4.0;
+                add_note(
+                    &mut out,
+                    t0 + i as f32 * beat * 0.25,
+                    beat * 0.18,
+                    f,
+                    0.035,
+                    9.0,
+                    0,
+                );
             }
         }
-        // Sub pulse at half the chord rate.
-        v += (2.0 * std::f32::consts::PI * root * 0.5 * t).sin()
-            * 0.16
-            * (0.65 + 0.35 * (2.0 * std::f32::consts::PI * 0.5 * t).sin());
-        // Filtered wind noise.
-        let noise = rng.next();
-        lp += (noise - lp) * 0.02;
-        v = v * env + lp * 0.05;
-        samples[i] = v;
+        // Percussion: kick on beats 1 and 3, hats on the offbeats.
+        for k in [0usize, 2] {
+            add_note(&mut out, t0 + k as f32 * beat, 0.12, 52.0, 0.30, 14.0, 0);
+        }
+        for h in 0..8 {
+            let s0 = (t0 + h as f32 * beat * 0.5 + beat * 0.25) * RATE as f32;
+            let s0 = s0 as usize;
+            let mut rng = Rng(0x1234_5678 ^ (b * 8 + h) as u32);
+            for i in 0..(RATE as f32 * 0.05) as usize {
+                if s0 + i >= out.len() {
+                    break;
+                }
+                let t = i as f32 / RATE as f32;
+                out[s0 + i] += rng.next() * 0.016 * (-t * 90.0).exp();
+            }
+        }
+        // Bell motif: root + fifth, two octaves up, on odd bars.
+        if b % 2 == 0 {
+            add_note(&mut out, t0 + beat * 2.0, 1.6, root * 4.0, 0.05, 2.2, 0);
+            add_note(&mut out, t0 + beat * 2.5, 1.4, root * 6.0, 0.035, 2.5, 0);
+        }
     }
-    // Normalize to a sane peak.
-    let peak = samples.iter().fold(0.0f32, |m, x| m.max(x.abs()));
+
+    // Normalize.
+    let peak = out.iter().take(loop_n).fold(0.0f32, |m, x| m.max(x.abs()));
     if peak > 1e-4 {
-        let g = 0.75 / peak;
-        for x in &mut samples {
+        let g = 0.8 / peak;
+        for x in &mut out {
             *x *= g;
         }
     }
-    // Crossfade the tail into the head for a seamless loop.
-    let fade = RATE as usize; // 1 second
-    for i in 0..fade {
-        let w = i as f32 / fade as f32;
-        let head = samples[i];
-        let tail = samples[total - fade + i];
-        samples[i] = head * (1.0 - w) + tail * w * 0.5 + head * w * 0.5;
+    // Fold the ring-out tail over the head so the loop wraps seamlessly.
+    let fade_n = (fade * RATE as f32) as usize;
+    for i in 0..fade_n {
+        let w = i as f32 / fade_n as f32;
+        out[i] = out[i] * w + out[loop_n + i] * (1.0 - w);
     }
-    samples
-        .iter()
+    out.truncate(loop_n);
+    out.iter()
         .map(|x| (x.clamp(-1.0, 1.0) * 32767.0) as i16)
         .collect()
 }
@@ -340,9 +680,12 @@ mod tests {
     fn synth_produces_valid_wav() {
         for sfx in [
             Sfx::ShotPistol,
+            Sfx::ShotShotgun,
             Sfx::ShotPlasma,
             Sfx::Explosion,
             Sfx::Pickup,
+            Sfx::Door,
+            Sfx::Death,
         ] {
             let wav = synth(sfx, 0.8);
             assert!(wav.len() > 44, "{sfx:?} too short");
@@ -360,8 +703,55 @@ mod tests {
         let pcm = generate_music_loop();
         assert_eq!(pcm.len(), RATE as usize * 24);
         assert!(pcm.iter().any(|s| *s != 0));
-        // Seamless wrap: the faded head blends toward the tail, values bounded.
+        // Bounded and free of clicks at the loop point (compare the seam
+        // against the typical adjacent-sample difference).
         assert!(pcm.iter().all(|s| s.abs() < 32000));
+        let seam = (pcm[0] as i32 - pcm[pcm.len() - 1] as i32).abs();
+        let mut diffs = 0i64;
+        let mut n = 0i64;
+        for w in pcm.windows(2) {
+            diffs += (w[1] as i32 - w[0] as i32).abs() as i64;
+            n += 1;
+        }
+        let avg = diffs / n.max(1);
+        assert!(
+            seam as i64 <= avg * 10 + 200,
+            "audible seam: {seam} vs avg {avg}"
+        );
+    }
+
+    /// Writes every effect and the music loop to /tmp/opencode/audio_preview
+    /// for listening / analysis: cargo test --release write_previews -- --ignored
+    #[test]
+    #[ignore]
+    fn write_previews() {
+        let dir = std::path::Path::new("/tmp/opencode/audio_preview");
+        std::fs::create_dir_all(dir).unwrap();
+        let all = [
+            ("pistol", Sfx::ShotPistol),
+            ("shotgun", Sfx::ShotShotgun),
+            ("plasma", Sfx::ShotPlasma),
+            ("grenade", Sfx::ShotGrenade),
+            ("enemy", Sfx::EnemyShot),
+            ("hit", Sfx::Hit),
+            ("kill", Sfx::Kill),
+            ("hurt", Sfx::Hurt),
+            ("jump", Sfx::Jump),
+            ("dash", Sfx::Dash),
+            ("pickup", Sfx::Pickup),
+            ("door", Sfx::Door),
+            ("exit", Sfx::Exit),
+            ("death", Sfx::Death),
+            ("switch", Sfx::Switch),
+            ("explosion", Sfx::Explosion),
+            ("click", Sfx::Click),
+        ];
+        for (name, sfx) in all {
+            std::fs::write(dir.join(format!("{name}.wav")), synth(sfx, 0.9)).unwrap();
+        }
+        let pcm = generate_music_loop();
+        let samples: Vec<f32> = pcm.iter().map(|p| *p as f32 / 32767.0).collect();
+        std::fs::write(dir.join("music.wav"), wav(&samples, 1.0)).unwrap();
     }
 
     #[test]
