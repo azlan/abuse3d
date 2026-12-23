@@ -183,7 +183,9 @@ impl Renderer {
         if let Some(f) = caps.formats.iter().copied().find(srgb) {
             config.format = f;
         }
-        config.present_mode = wgpu::PresentMode::AutoVsync;
+        // Explicit FIFO = true vsync: presentation blocks on vblank, so
+        // frames are paced by the display instead of running free.
+        config.present_mode = wgpu::PresentMode::Fifo;
         surface.configure(&gfx.device, &config);
         Self::build(instance, gfx, Some(surface), config, w, h)
     }
