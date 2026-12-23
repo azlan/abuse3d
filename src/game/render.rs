@@ -512,18 +512,25 @@ fn push_entities(scene: &mut Scene, world: &World) {
 }
 
 fn push_lights(scene: &mut Scene, world: &World) {
-    // Player flashlight cone.
+    // Player lamp: a bright patch thrown ahead along the aim, plus a dim
+    // fill around the body so the character stays readable.
     let p = &world.player;
     let chest = p.center();
     scene.lights.push(Light {
         pos: Vec3::new(
-            chest.x + p.aim_dir.x * 2.2,
-            chest.y + p.aim_dir.y * 1.2,
-            0.8,
+            chest.x + p.aim_dir.x * 2.6,
+            chest.y + p.aim_dir.y * 1.4,
+            0.9,
         ),
-        radius: 7.0,
-        color: Vec3::new(1.0, 0.95, 0.85),
-        intensity: 0.26,
+        radius: 7.5,
+        color: Vec3::new(1.0, 0.94, 0.82),
+        intensity: 1.45,
+    });
+    scene.lights.push(Light {
+        pos: Vec3::new(chest.x, chest.y + 0.3, 0.7),
+        radius: 3.0,
+        color: Vec3::new(0.75, 0.82, 1.0),
+        intensity: 0.30,
     });
     for f in &world.flashes {
         scene.lights.push(Light {
@@ -559,9 +566,9 @@ fn push_lights(scene: &mut Scene, world: &World) {
     for lp in &world.static_lights {
         scene.lights.push(Light {
             pos: Vec3::new(lp.x, lp.y, 0.4),
-            radius: 6.0,
+            radius: 7.0,
             color: Vec3::new(0.55, 0.8, 1.0),
-            intensity: 0.5,
+            intensity: 0.95,
         });
     }
 }
@@ -947,10 +954,12 @@ pub fn build(world: &World, scene: &mut Scene, screen: Vec2) {
     let aspect = screen.x / screen.y.max(1.0);
     scene.camera = world.camera(aspect);
     scene.clear = [0.012, 0.014, 0.02, 1.0];
-    scene.fog = Vec4::new(0.02, 0.028, 0.04, 0.002);
-    scene.ambient = Vec4::new(0.45, 0.52, 0.66, 0.95);
-    scene.ground = Vec4::new(0.10, 0.085, 0.07, 0.0);
-    scene.sun_dir = Vec4::new(-0.35, 0.75, 0.55, 1.15);
+    scene.fog = Vec4::new(0.015, 0.02, 0.03, 0.002);
+    // The original renders the world nearly black and lights it with
+    // patches: keep ambient low and let the player's lamp do the work.
+    scene.ambient = Vec4::new(0.13, 0.16, 0.22, 0.55);
+    scene.ground = Vec4::new(0.03, 0.026, 0.022, 0.0);
+    scene.sun_dir = Vec4::new(-0.35, 0.75, 0.55, 0.22);
     scene.sun_color = Vec4::new(1.0, 0.9, 0.75, 1.0);
 
     push_level(scene, world);
