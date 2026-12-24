@@ -5,7 +5,7 @@ use super::enemy::{Enemy, EnemyKind};
 use super::input::InputState;
 use super::level::{Level, SpawnKind, TileKind};
 use super::particles::{self, Particle};
-use super::player::{Player, Shot};
+use super::player::{PLAYER_W, Player, Shot};
 use super::rng::Rng;
 use crate::audio::Sfx;
 use crate::gfx::scene::Camera;
@@ -39,6 +39,7 @@ pub struct Flash {
     pub pos: Vec2,
     pub color: Vec3,
     pub ttl: f32,
+    pub max_ttl: f32,
     pub radius: f32,
 }
 
@@ -75,11 +76,9 @@ pub struct World {
     pub shake: f32,
     pub hit_flash: f32,
     pub exit_reached: bool,
-    pub exit_t: f32,
     pub kills: u32,
     pub camera: Vec2,
     pub aim_target: Vec2,
-    pub dead_t: f32,
     pub static_lights: Vec<Vec2>,
     /// Sound cues queued this tick; drained by the app for playback.
     pub events: Vec<Sfx>,
@@ -115,11 +114,9 @@ impl World {
             shake: 0.0,
             hit_flash: 0.0,
             exit_reached: false,
-            exit_t: 0.0,
             kills: 0,
             camera: spawn + Vec2::new(0.0, 1.0),
             aim_target: spawn + Vec2::new(4.0, 1.0),
-            dead_t: 0.0,
             static_lights: Vec::new(),
             events: Vec::new(),
             checkpoint: None,
@@ -149,14 +146,35 @@ impl World {
         self.checkpoint = None;
         self.campaign_complete = false;
         self.events.clear();
-        // Merge 4-connected door cells into single door units.
+        // Partition 4-connected door cells into single door units, merging
+        // groups whenever a bridging cell connects two of them.
         let mut groups: Vec<Vec<(i32, i32)>> = Vec::new();
         for &cell in &self.level.doors {
             let adjacent = |c: (i32, i32)| (c.0 - cell.0).abs() + (c.1 - cell.1).abs() == 1;
-            if let Some(g) = groups.iter_mut().find(|g| g.iter().any(|&c| adjacent(c))) {
-                g.push(cell);
-            } else {
+            let mut hit = 0usize;
+            while hit < groups.len() {
+                if groups[hit].iter().any(|&c| adjacent(c)) {
+                    break;
+                }
+                hit += 1;
+            }
+            if hit == groups.len() {
                 groups.push(vec![cell]);
+            } else {
+                groups[hit].push(cell);
+                let mut i = hit + 1;
+                while i < groups.len() {
+                    if groups[hit].iter().any(|&a| {
+                        groups[i]
+                            .iter()
+                            .any(|&b| (a.0 - b.0).abs() + (a.1 - b.1).abs() == 1)
+                    }) {
+                        let extra = groups.remove(i);
+                        groups[hit].extend(extra);
+                    } else {
+                        i += 1;
+                    }
+                }
             }
         }
         self.doors = groups
@@ -203,14 +221,13 @@ impl World {
         self.particles.clear();
         self.flashes.clear();
         self.exit_reached = false;
-        self.exit_t = 0.0;
-        self.dead_t = 0.0;
         self.camera = spawn + Vec2::new(0.0, 1.0);
         self.aim_target = spawn + Vec2::new(4.0, 1.0);
         self.shake = 0.0;
         self.hit_flash = 0.0;
         self.hitstop = 0.0;
         self.sector_time = 0.0;
+        self.kills = 0;
     }
 
     /// Respawn at the last checkpoint (keeping weapons/ammo), or fully
@@ -223,7 +240,9 @@ impl World {
         let weapon = self.player.weapon;
         let ammo = self.player.ammo;
         self.reset();
-        self.player.body.pos = cp - Vec2::new(0.31, 0.0);
+        // Checkpoints are stored at the cell center; place the player's feet
+        // on the cell floor, centered horizontally.
+        self.player.body.pos = cp - Vec2::new(PLAYER_W * 0.5, 0.5);
         self.player.weapon = weapon;
         self.player.ammo = ammo;
         self.checkpoint = Some(cp);
@@ -299,6 +318,22 @@ impl World {
     }
 
     pub fn update(&mut self, dt: f32, input: &InputState, screen: Vec2) {
+        if input.restart && (self.player.dead || self.exit_reached) {
+            if self.player.dead {
+                self.respawn();
+                return;
+            }
+            if self.campaign_complete {
+                self.level_index = 0;
+                self.reset();
+            } else if self.level_index + 1 < self.levels.len() {
+                self.level_index += 1;
+                self.reset();
+            } else {
+                self.campaign_complete = true;
+            }
+            return;
+        }
         if self.hitstop > 0.0 {
             self.hitstop -= dt;
             return;
@@ -312,27 +347,10 @@ impl World {
         }
         self.flashes.retain(|f| f.ttl > 0.0);
 
-        if self.player.dead {
-            self.dead_t += dt;
-        }
-        if input.restart {
-            if self.player.dead {
-                self.respawn();
-                return;
-            }
-            if self.exit_reached {
-                if self.campaign_complete {
-                    self.level_index = 0;
-                    self.kills = 0;
-                    self.reset();
-                } else if self.level_index + 1 < self.levels.len() {
-                    self.level_index += 1;
-                    self.reset();
-                } else {
-                    self.campaign_complete = true;
-                }
-                return;
-            }
+        // Once the exit is reached, freeze combat so the level can't be
+        // failed on the way to the mission-complete screen.
+        if self.exit_reached {
+            return;
         }
         self.update_doors(dt);
 
@@ -376,6 +394,7 @@ impl World {
                 pos: muzzle,
                 color: Vec3::new(1.0, 0.8, 0.45),
                 ttl: 0.05,
+                max_ttl: 0.05,
                 radius: 3.5,
             });
             particles::smoke(&mut self.particles, muzzle, 0.05, &mut self.rng);
@@ -431,7 +450,29 @@ impl World {
             enemy_shots.extend(e.update(dt, &self.level, pc, pd, on_screen, &mut self.rng));
             if e.spawn_minion {
                 e.spawn_minion = false;
-                minion_spawns.push(e.center() + Vec2::new(e.facing * 1.6, e.body.size.y * 0.6));
+                if on_screen && !self.player.dead {
+                    // Pick a clear, in-bounds spot near the boss to summon at.
+                    let mut at = c + Vec2::new(e.facing * 1.6, e.body.size.y * 0.6);
+                    for off in [
+                        Vec2::ZERO,
+                        Vec2::new(-e.facing * 3.2, 0.0),
+                        Vec2::new(0.0, 1.2),
+                        Vec2::new(0.0, -1.2),
+                    ] {
+                        let cand = c + Vec2::new(e.facing * 1.6, e.body.size.y * 0.6) + off;
+                        let (cc, rr) = self.level.world_to_cell(cand);
+                        if cc >= 1
+                            && rr >= 1
+                            && cc + 1 < self.level.w as i32
+                            && rr + 1 < self.level.h as i32
+                            && !self.level.is_solid(cc, rr)
+                        {
+                            at = cand;
+                            break;
+                        }
+                    }
+                    minion_spawns.push(at);
+                }
             }
         }
         for at in minion_spawns {
@@ -453,6 +494,7 @@ impl World {
                 pos: s.origin,
                 color: Vec3::new(0.9, 0.3, 1.0),
                 ttl: 0.05,
+                max_ttl: 0.05,
                 radius: 2.8,
             });
             self.projectiles.push(Projectile {
@@ -549,31 +591,31 @@ impl World {
                         self.register_kill(at, kind);
                     }
                 } else if circle_hits_body(p.pos, p.radius, &self.player.body) {
-                    if !p.explosive {
-                        self.player.hurt(p.damage, p.pos);
+                    if !p.explosive && self.player.hurt(p.damage, p.pos) {
                         self.events.push(Sfx::Hurt);
+                        self.hit_flash = 1.0;
+                        self.shake = self.shake.max(0.5);
+                        particles::sparks(
+                            &mut self.particles,
+                            p.pos,
+                            p.z,
+                            Vec2::X,
+                            Vec3::new(1.0, 0.3, 0.3),
+                            8,
+                            &mut self.rng,
+                        );
                     }
-                    self.hit_flash = 1.0;
-                    self.shake = self.shake.max(0.5);
-                    particles::sparks(
-                        &mut self.particles,
-                        p.pos,
-                        p.z,
-                        Vec2::X,
-                        Vec3::new(1.0, 0.3, 0.3),
-                        8,
-                        &mut self.rng,
-                    );
                     hit = true;
                 }
                 if hit {
                     break;
                 }
             }
-            if hit && p.explosive {
-                self.explode(p.pos, p.damage, p.from_player);
-            }
             p.life -= dt;
+            // Grenades also detonate when their fuse runs out in mid-air.
+            if p.explosive && (hit || p.life <= 0.0) {
+                self.explode(p.pos, p.damage);
+            }
             if !hit && p.life > 0.0 {
                 survivors.push(p);
             }
@@ -583,11 +625,11 @@ impl World {
         // Particles.
         self.particles.retain_mut(|p| p.update(dt));
 
-        // Pickups.
+        // Pickups (a dead ragdoll must not collect items or trigger progress).
         let pcenter = self.player.center();
         for p in &mut self.pickups {
             p.bob += dt * 2.5;
-            if (pcenter - p.pos).length() < 0.95 {
+            if !self.player.dead && (pcenter - p.pos).length() < 0.95 {
                 match p.kind {
                     PickupKind::Health => self.player.heal(30),
                     PickupKind::Ammo => {
@@ -609,7 +651,7 @@ impl World {
 
         // Checkpoints.
         for cp in &self.checkpoint_points {
-            if self.checkpoint != Some(*cp) && (pcenter - *cp).length() < 1.1 {
+            if !self.player.dead && self.checkpoint != Some(*cp) && (pcenter - *cp).length() < 1.1 {
                 self.checkpoint = Some(*cp);
                 self.events.push(Sfx::Pickup);
                 particles::burst(
@@ -624,18 +666,18 @@ impl World {
                     pos: *cp + Vec2::new(0.0, 0.5),
                     color: Vec3::new(0.3, 0.8, 1.0),
                     ttl: 0.2,
+                    max_ttl: 0.2,
                     radius: 5.0,
                 });
             }
         }
 
         // Exit.
-        if !self.exit_reached {
+        if !self.exit_reached && !self.player.dead {
             let (min, max) = self.player.body.aabb();
             if self.level.rect_overlaps_exit(min, max) {
                 self.exit_reached = true;
                 self.events.push(Sfx::Exit);
-                self.exit_t = 0.0;
                 let at = self.player.center();
                 particles::burst(
                     &mut self.particles,
@@ -647,10 +689,6 @@ impl World {
                 );
             }
         }
-        if self.exit_reached {
-            self.exit_t += dt;
-        }
-
         // Corpse cleanup.
         self.enemies.retain(|e| !(e.dead && e.death_t > 1.4));
     }
@@ -673,6 +711,7 @@ impl World {
             pos: at,
             color: Vec3::new(0.5, 1.0, 0.4),
             ttl: 0.12,
+            max_ttl: 0.12,
             radius: 6.0,
         });
         let drop = |kind_pickup: PickupKind, off: Vec2| Pickup {
@@ -697,7 +736,7 @@ impl World {
 
     /// Area damage for explosive projectiles, with falloff. Friendly fire
     /// applies to the player as well (mind your range).
-    fn explode(&mut self, at: Vec2, damage: i32, from_player: bool) {
+    fn explode(&mut self, at: Vec2, damage: i32) {
         let radius = 2.4f32;
         self.events.push(Sfx::Explosion);
         self.shake = self.shake.max(1.0);
@@ -706,6 +745,7 @@ impl World {
             pos: at,
             color: Vec3::new(1.0, 0.6, 0.25),
             ttl: 0.16,
+            max_ttl: 0.16,
             radius: 7.0,
         });
         particles::burst(
@@ -731,7 +771,7 @@ impl World {
                 continue;
             }
             let d = (e.center() - at).length();
-            if d < radius && !(from_player && d < 0.3) {
+            if d < radius {
                 let fall = 1.0 - d / radius;
                 let was = e.dead;
                 e.hurt(((damage as f32) * fall).max(1.0) as i32, at);
@@ -743,12 +783,11 @@ impl World {
         for (at2, kind) in kills {
             self.register_kill(at2, kind);
         }
-        if !self.player.dead {
-            let d = (self.player.center() - at).length();
-            if d < radius {
-                let fall = 1.0 - d / radius;
-                let dmg = ((damage as f32 * 0.4 * fall) as i32).max(1);
-                self.player.hurt(dmg, at);
+        let d = (self.player.center() - at).length();
+        if d < radius {
+            let fall = 1.0 - d / radius;
+            let dmg = ((damage as f32 * 0.4 * fall) as i32).max(1);
+            if self.player.hurt(dmg, at) {
                 self.events.push(Sfx::Hurt);
                 self.hit_flash = 1.0;
             }
@@ -1118,6 +1157,10 @@ mod tests2 {
     #[test]
     fn boss_summons_and_enrages() {
         let mut w = World::new(vec![Level::from_ascii("t", FLOOR2)]);
+        // Stand near the boss so it is on screen (summons are screen-gated).
+        w.player.body.pos = Vec2::new(26.0, 1.0);
+        w.camera = Vec2::new(27.0, 2.0);
+        w.aim_target = Vec2::new(30.0, 2.0);
         let boss = w
             .enemies
             .iter_mut()
@@ -1188,5 +1231,148 @@ mod tests2 {
         w.update(1.0 / 120.0, &rst, scr());
         assert_eq!(w.level_index, 0);
         assert!(!w.campaign_complete);
+    }
+
+    const DOOR_WALL: &str = "\
+................
+..P....D........
+################";
+
+    #[test]
+    fn closed_door_blocks_player_and_projectiles() {
+        let mut w = World::new(vec![Level::from_ascii("t", DOOR_WALL)]);
+        let mut input = InputState::default();
+        input.mouse_ndc = Vec2::new(0.8, 0.0);
+        input.right = true;
+        for _ in 0..120 {
+            w.update(1.0 / 120.0, &input, scr());
+        }
+        assert!(w.player.body.pos.x < 7.0, "player passed a closed door");
+        assert_eq!(w.level.kind_at(7, 1), TileKind::Door, "door opened");
+
+        // Enemy shot from the far side must not pass through the closed door.
+        w.projectiles.push(Projectile {
+            pos: Vec2::new(9.0, 1.6),
+            z: 0.0,
+            vel: Vec2::new(-30.0, 0.0),
+            life: 1.0,
+            damage: 5,
+            from_player: false,
+            radius: 0.1,
+            color: Vec3::ONE,
+            gravity: 0.0,
+            explosive: false,
+        });
+        let hp = w.player.hp;
+        for _ in 0..20 {
+            w.update(1.0 / 120.0, &input, scr());
+        }
+        assert_eq!(w.player.hp, hp, "shot passed through closed door");
+    }
+
+    #[test]
+    fn invulnerable_player_gets_no_hurt_feedback() {
+        let mut w = World::new(vec![Level::from_ascii("t", FLOOR2)]);
+        w.player.invuln = 1.0;
+        let hp = w.player.hp;
+        w.projectiles.push(Projectile {
+            pos: w.player.center(),
+            z: 0.0,
+            vel: Vec2::ZERO,
+            life: 1.0,
+            damage: 20,
+            from_player: false,
+            radius: 0.2,
+            color: Vec3::ONE,
+            gravity: 0.0,
+            explosive: false,
+        });
+        w.events.clear();
+        w.hit_flash = 0.0;
+        let input = InputState::default();
+        w.update(1.0 / 120.0, &input, scr());
+        assert_eq!(w.player.hp, hp);
+        assert!(
+            !w.events.contains(&Sfx::Hurt),
+            "hurt SFX while invulnerable"
+        );
+        assert_eq!(w.hit_flash, 0.0, "red flash while invulnerable");
+    }
+
+    #[test]
+    fn releasing_ladder_keys_falls() {
+        let mut w = World::new(vec![Level::from_ascii(
+            "t",
+            "\
+................
+..H.............
+..H.............
+..H.............
+################",
+        )]);
+        w.player.body.pos = Vec2::new(2.5, 1.0);
+        let mut input = InputState::default();
+        input.up = true;
+        for _ in 0..20 {
+            w.update(1.0 / 120.0, &input, scr());
+        }
+        assert!(w.player.climbing, "did not start climbing");
+        input.up = false;
+        let y_top = w.player.body.pos.y;
+        for _ in 0..60 {
+            w.update(1.0 / 120.0, &input, scr());
+        }
+        assert!(!w.player.climbing, "stuck on ladder after key release");
+        assert!(w.player.body.pos.y < y_top, "did not fall off ladder");
+    }
+
+    #[test]
+    fn grenade_detonates_when_fuse_expires() {
+        let mut w = World::new(vec![Level::from_ascii("t", FLOOR2)]);
+        w.projectiles.push(Projectile {
+            pos: Vec2::new(10.0, 6.0),
+            z: 0.0,
+            vel: Vec2::ZERO,
+            life: 0.01,
+            damage: 30,
+            from_player: true,
+            radius: 0.12,
+            color: Vec3::ONE,
+            gravity: 0.0,
+            explosive: true,
+        });
+        w.events.clear();
+        for _ in 0..3 {
+            w.update(1.0 / 120.0, &InputState::default(), scr());
+        }
+        assert!(w.events.contains(&Sfx::Explosion), "grenade vanished");
+        assert!(w.projectiles.is_empty());
+    }
+
+    #[test]
+    fn dead_player_does_not_collect_pickups() {
+        let mut w = World::new(vec![Level::from_ascii("t", FLOOR2)]);
+        let at = w.player.center();
+        w.pickups.push(Pickup {
+            pos: at,
+            kind: PickupKind::Health,
+            bob: 0.0,
+        });
+        w.player.hurt(999, at);
+        assert!(w.player.dead);
+        w.update(1.0 / 120.0, &InputState::default(), scr());
+        assert_eq!(w.player.hp, 0, "corpse was healed");
+        assert!(
+            w.pickups.iter().any(|p| p.pos.x > -500.0),
+            "corpse took pickup"
+        );
+    }
+
+    #[test]
+    fn kills_reset_between_sectors() {
+        let mut w = World::new(vec![Level::from_ascii("t", FLOOR2)]);
+        w.kills = 9;
+        w.reset();
+        assert_eq!(w.kills, 0);
     }
 }

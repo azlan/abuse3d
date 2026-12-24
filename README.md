@@ -28,8 +28,9 @@ Implemented:
   hazards, a vertical shaft and upper offices; then a reactor core with a hazard core, ladders,
   security doors and a side lab; finally the hive gate arena against a boss (below). Finishing
   a sector loads the next; finishing the third completes the campaign.
-- **Title screen and campaign flow**: start screen, sector progression, pause, death and
-  mission-complete states.
+- **Title screen and campaign flow**: start screen (Enter or left click to deploy), sector
+  progression, pause menu (keyboard or mouse), F1 FPS/frame-time overlay, F2 SFX and F3 music
+  toggles, death and mission-complete states.
 - **Player**: 3D alien-hunter rig matching the original protagonist — wild swept-back two-tone
   mane with a leather brow band, heavy brow, deep sockets with glowing amber eyes and mandible
   tusks, violet-black chest armour with layered silver pauldrons, belt and trim, bare tan arms
@@ -50,10 +51,10 @@ Implemented:
   closing on the player) and climbable ladders with a dedicated animation state.
 - **Combat simulation**: substepped projectiles, tile and entity collisions, sparks, smoke,
   muzzle flashes, dynamic lights, camera shake, hitstop.
-- **Sound & music**: fully synthesized SFX (each weapon, jumps, dashes, doors, pickups,
-  explosions, deaths) plus a seamless 24-second dark ambient music loop (minor-key pads,
-  sub pulse, filtered wind), all generated as PCM at startup and played via `aplay` — no
-  audio assets ship either.
+- **Sound & music**: fully synthesized SFX (layered voices, filter sweeps and echo tails for
+  each weapon, jumps, dashes, doors, pickups, explosions, deaths) plus a seamless 24-second
+  dark ambient music loop (Am–F–C–G pads, pulsing bass, arp, soft percussion and a bell motif),
+  all generated as PCM at startup and played via `aplay` — no audio assets ship either.
 - **Persistence**: campaign progress, volume and mouse sensitivity are saved to
   `~/.config/abuse3d/config.txt` (`$XDG_CONFIG_HOME` respected); adjust volume/sensitivity
   in-game with `F6`–`F9`. Mission-complete screen shows time, kills and a rank.
@@ -89,9 +90,12 @@ Windowed controls:
 | Fire | Left mouse |
 | Dash | Right mouse |
 | Switch weapon | `Q` / `E`, mouse wheel, `1`–`4` |
+| FPS / frame-time overlay | `F1` |
+| Toggle sound effects / music | `F2` / `F3` |
 | Volume / mouse sensitivity | `F6` / `F7`, `F8` / `F9` |
 | Restart (dead / finished) | `R` |
-| Pause | `P` / `Esc` |
+| Pause | `P` / `Esc` (menu clickable with mouse) |
+| Deploy from title | `Enter` or left click |
 | Fullscreen | `F11` |
 | Gamepad | Left stick/D-pad move, right stick aim, `RT` fire, `A` jump, `B`/left trigger dash, `X` switch weapon, Start pause/deploy |
 
@@ -103,6 +107,7 @@ cargo run -- --screenshot level2.png --frames 220 --level 2
 cargo run -- --screenshot boss.png --frames 120 --level 3 --at 40,3
 cargo run -- --screenshot title.png --frames 0 --overlay title
 cargo run -- --screenshot dead.png --frames 108 --overlay dead
+cargo run -- --screenshot fps.png --frames 60 --overlay fps
 cargo run -- --screenshot door.png --frames 60 --level 2 --at 10,3   # debug teleport
 ```
 

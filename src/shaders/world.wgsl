@@ -26,7 +26,7 @@ fn aces(x: vec3<f32>) -> vec3<f32> {
 }
 
 fn shade(world: vec3<f32>, n: vec3<f32>, albedo: vec3<f32>, emissive: vec3<f32>, spec: f32) -> vec3<f32> {
-    let nn = normalize(n);
+    let nn = select(vec3<f32>(0.0, 1.0, 0.0), normalize(n), dot(n, n) > 1e-8);
     let v = normalize(g.cam_pos.xyz - world);
 
     // Hemisphere ambient: cool from above, warm bounce from below.
@@ -160,7 +160,14 @@ fn fs_mesh(i: MeshOut) -> @location(0) vec4<f32> {
     let n = normalize(i.nrm);
     let v = normalize(g.cam_pos.xyz - i.world);
     let rim = pow(1.0 - clamp(dot(n, v), 0.0, 1.0), 3.0);
-    var col = shade(i.world, n, i.color.rgb, i.color.rgb * i.params.x * 2.0, i.params.y);
-    col += vec3<f32>(0.18, 0.30, 0.42) * rim * 0.4;
+    // Fold the rim into shade() so it is fogged and tone-mapped with the rest.
+    let rim_light = vec3<f32>(0.18, 0.30, 0.42) * rim * 0.4;
+    let col = shade(
+        i.world,
+        n,
+        i.color.rgb,
+        i.color.rgb * i.params.x * 2.0 + rim_light,
+        i.params.y,
+    );
     return vec4<f32>(col, i.color.a);
 }

@@ -247,26 +247,18 @@ impl Player {
         let (pmin, pmax) = self.body.aabb();
         let on_ladder =
             level.rect_overlaps_kind(pmin, pmax, |k| k == super::level::TileKind::Ladder);
-        if on_ladder && (input.up || input.down) {
-            self.climbing = true;
-        }
-        if !on_ladder {
-            self.climbing = false;
-        }
+        // Releasing the climb keys lets go of the ladder and falls normally.
+        self.climbing = on_ladder && (input.up || input.down);
         if self.climbing {
             let climb_speed = 4.6;
-            self.body.vel.y = if input.up {
-                climb_speed
-            } else if input.down {
-                -climb_speed
-            } else {
-                0.0
-            };
+            self.body.vel.y = if input.up { climb_speed } else { -climb_speed };
             // Space hops off; W/Up is reserved for climbing.
             if input.jump && !self.prev_jump && !input.up {
                 self.climbing = false;
                 self.body.vel.y = JUMP_VEL * 0.85;
                 self.body.vel.x += self.facing * 3.0;
+                self.jump_buffer = 0.0;
+                self.coyote = 0.0;
             }
         }
 
@@ -387,9 +379,11 @@ impl Player {
         shots
     }
 
-    pub fn hurt(&mut self, dmg: i32, from: Vec2) {
+    /// Returns true if damage was actually applied (false while invulnerable
+    /// or dead), so callers can gate hurt feedback on it.
+    pub fn hurt(&mut self, dmg: i32, from: Vec2) -> bool {
         if self.invuln > 0.0 || self.dead {
-            return;
+            return false;
         }
         self.hp -= dmg;
         self.invuln = 0.55;
@@ -400,6 +394,7 @@ impl Player {
             self.hp = 0;
             self.dead = true;
         }
+        true
     }
 
     pub fn heal(&mut self, amount: i32) {

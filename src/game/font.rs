@@ -317,3 +317,20 @@ pub fn text_centered(
         color,
     );
 }
+
+/// Like `text_centered`, but shrinks `px` if the string would exceed `max_w`
+/// of the screen width (keeps long hint lines on narrow aspect ratios).
+pub fn text_centered_fit(
+    hud: &mut Vec<HudQuad>,
+    s: &str,
+    cx: f32,
+    y: f32,
+    px: f32,
+    max_w: f32,
+    aspect: f32,
+    color: [f32; 4],
+) {
+    let glyphs = (s.chars().count() as f32 * 6.0 - 1.0).max(1.0);
+    let px = px.min(max_w * aspect / glyphs);
+    text_centered(hud, s, cx, y, px, aspect, color);
+}

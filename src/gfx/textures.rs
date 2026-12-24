@@ -144,7 +144,8 @@ fn pixel(layer: u32, u: f32, v: f32) -> [f32; 3] {
             c
         }
         HAZARD => {
-            let stripe = ((u + v) * 7.0).floor() as i32;
+            // Even stripe count so the pattern tiles seamlessly at u=1 -> 0.
+            let stripe = ((u + v) * 8.0).floor() as i32;
             let mut c = if stripe.rem_euclid(2) == 0 {
                 [0.78, 0.62, 0.08]
             } else {
@@ -190,7 +191,8 @@ fn pixel(layer: u32, u: f32, v: f32) -> [f32; 3] {
         NEON => {
             let core = 1.0 - ((v - 0.5).abs() * 2.6).min(1.0);
             let line = 1.0 - ((u * 6.0).fract() - 0.5).abs() * 2.0;
-            let pulse = 0.75 + 0.25 * (u * 12.0).sin();
+            // Integer number of full periods makes the pulse wrap cleanly.
+            let pulse = 0.75 + 0.25 * (u * std::f32::consts::TAU * 2.0).sin();
             let k = (core * pulse).max(line * 0.15);
             [0.15 * k + 0.02, 0.85 * k, k]
         }

@@ -63,7 +63,10 @@ fn move_x(level: &Level, b: &mut Body, dx: f32) {
     let c0 = min.x.floor() as i32;
     let c1 = (max.x - 1e-4).floor() as i32;
     for r in r0..=r1 {
-        for c in c0..=c1 {
+        // Check columns in the direction of travel so the first solid column
+        // hit is the one that stops the body.
+        for k in 0..=(c1 - c0) {
+            let c = if dx > 0.0 { c0 + k } else { c1 - k };
             if level.is_solid(c, r) {
                 if dx > 0.0 {
                     b.pos.x = c as f32 - b.size.x * 0.5 - 1e-4;
@@ -89,7 +92,9 @@ fn move_y(level: &Level, b: &mut Body, dy: f32) {
     let c1 = (max.x - 1e-4).floor() as i32;
     let r0 = level.world_to_cell(max - Vec2::new(0.0, 1e-4)).1;
     let r1 = level.world_to_cell(min + Vec2::new(0.0, 1e-4)).1;
-    for r in r0..=r1 {
+    for k in 0..=(r1 - r0) {
+        // Rows ascend downward, so falling checks r0..=r1 and rising r1..=r0.
+        let r = if dy < 0.0 { r0 + k } else { r1 - k };
         for c in c0..=c1 {
             if is_blocking(level, c, r, dy, feet_before) {
                 let (tmin, tmax) = level.cell_bounds(c, r);

@@ -102,6 +102,9 @@ struct App {
     input: InputState,
     scene: Scene,
     last: Instant,
+    /// Wall-clock time since app start, for animated overlays (keeps ticking
+    /// while the title or pause menu is up).
+    app_time: f32,
     accumulator: f32,
     /// Mouse position in window space, normalized 0..1 with origin top-left.
     mouse: Vec2,
@@ -169,6 +172,7 @@ impl App {
             input: InputState::default(),
             scene: Scene::new(16.0 / 9.0),
             last: Instant::now(),
+            app_time: 0.0,
             accumulator: 0.0,
             mouse: Vec2::new(0.6, 0.45),
             paused: false,
@@ -264,6 +268,7 @@ impl App {
         let raw_dt = (now - self.last).as_secs_f32();
         let dt = raw_dt.min(0.1);
         self.last = now;
+        self.app_time += dt;
         let pad = self.poll_pad();
         if self.title {
             if pad.start_edge || pad.south_edge {
@@ -336,6 +341,9 @@ impl App {
             self.accumulator -= step;
             steps += 1;
         }
+        // Prevent the accumulator from growing without bound when frames are
+        // consistently slower than the 10-step catch-up budget.
+        self.accumulator = self.accumulator.min(10.0 * step);
     }
 
     fn render(&mut self) {
@@ -355,6 +363,17 @@ impl App {
         self.scene.clear();
         self.scene.camera.aspect = screen.x / screen.y;
         render::build(&self.world, &mut self.scene, screen);
+        self.scene.cursor = Some(self.mouse);
+
+        if self.title {
+            render::title_overlay(&mut self.scene, screen.x / screen.y, self.app_time);
+        }
+
+        if self.paused {
+            render::pause_overlay(&mut self.scene, screen.x / screen.y, self.pause_sel);
+        }
+
+        // Draw last so title/pause HUD clears don't wipe the debug readout.
         if self.show_fps {
             let n = self.frame_count.max(1);
             let (work, total) = self.frame_samples[..n]
@@ -372,18 +391,9 @@ impl App {
                 screen.x / screen.y,
             );
         }
-        self.scene.cursor = Some(self.mouse);
-
-        if self.title {
-            render::title_overlay(&mut self.scene, screen.x / screen.y, self.world.time);
-        }
-
-        if self.paused {
-            render::pause_overlay(&mut self.scene, screen.x / screen.y, self.pause_sel);
-        }
 
         match renderer.render(&self.scene) {
-            RenderStatus::Lost | RenderStatus::Outdated => {
+            RenderStatus::Suboptimal | RenderStatus::Lost | RenderStatus::Outdated => {
                 let (w, h) = renderer.size();
                 renderer.resize(w, h);
             }

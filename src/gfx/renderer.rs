@@ -517,6 +517,7 @@ impl Renderer {
             surface.configure(&self.gfx.device, &self.config);
         }
         self.depth_view = create_depth(&self.gfx.device, width, height);
+        self.headless_target = None;
     }
 
     fn update_globals(&self, scene: &Scene) {
@@ -588,14 +589,25 @@ impl Renderer {
                 });
             }
         };
-        for HudQuad { rect, color } in &scene.hud {
+        // Bound uploads to the HUD vertex buffer capacity.
+        let max_quads = (MAX_HUD_VERTS - 12) / 6;
+        for HudQuad { rect, color } in scene.hud.iter().take(max_quads) {
             push_quad(&mut verts, *rect, *color);
         }
         if let Some(c) = scene.cursor {
             let (cx, cy) = (c.x, c.y);
             let col = [1.0, 0.85, 0.4, 0.9];
-            push_quad(&mut verts, [cx - 0.012, cy - 0.001, 0.024, 0.002], col);
-            push_quad(&mut verts, [cx - 0.001, cy - 0.012, 0.002, 0.024], col);
+            // Pixel-sized crosshair so both bars have equal thickness.
+            push_quad(
+                &mut verts,
+                [cx - 12.0 / w, cy - 1.0 / h, 24.0 / w, 2.0 / h],
+                col,
+            );
+            push_quad(
+                &mut verts,
+                [cx - 1.0 / w, cy - 12.0 / h, 2.0 / w, 24.0 / h],
+                col,
+            );
         }
         verts
     }

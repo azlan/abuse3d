@@ -411,19 +411,19 @@ impl<'a> MeshBuilder<'a> {
             let bot0 = p0 - Vec3::Y * half_height;
             let bot1 = p1 - Vec3::Y * half_height;
             let tp = |v: Vec3, n: Vec3| (xf.transform_point3(v), xf.transform_vector3(n));
-            // side (outward)
+            // side (outward, CCW seen from outside)
             self.triangle(
                 tp(bot0, n0),
-                tp(bot1, n1),
                 tp(top1, n1),
+                tp(bot1, n1),
                 color,
                 emissive,
                 spec,
             );
             self.triangle(
                 tp(bot0, n0),
-                tp(top1, n1),
                 tp(top0, n0),
+                tp(top1, n1),
                 color,
                 emissive,
                 spec,
@@ -431,16 +431,16 @@ impl<'a> MeshBuilder<'a> {
             // caps
             self.triangle(
                 tp(top0, Vec3::Y),
-                tp(top1, Vec3::Y),
                 tp(Vec3::ZERO + Vec3::Y * half_height, Vec3::Y),
+                tp(top1, Vec3::Y),
                 color,
                 emissive,
                 spec,
             );
             self.triangle(
                 tp(bot1, -Vec3::Y),
-                tp(bot0, -Vec3::Y),
                 tp(Vec3::ZERO - Vec3::Y * half_height, -Vec3::Y),
+                tp(bot0, -Vec3::Y),
                 color,
                 emissive,
                 spec,

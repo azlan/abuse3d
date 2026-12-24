@@ -175,7 +175,20 @@ impl Level {
         let mut doors = Vec::new();
         for (r, row) in rows.iter().enumerate() {
             for (c, ch) in row.chars().enumerate() {
-                let (tile, spawn) = parse_char(ch);
+                // Seal the level with a one-tile border before collecting
+                // spawns/doors so border cells can't create phantom entities.
+                let border = r == 0 || c == 0 || r == h - 1 || c == w - 1;
+                let (tile, spawn) = if border {
+                    (
+                        Tile {
+                            kind: TileKind::Solid,
+                            mat: 0,
+                        },
+                        None,
+                    )
+                } else {
+                    parse_char(ch)
+                };
                 if tile.kind == TileKind::Door {
                     doors.push((c as i32, r as i32));
                 }
@@ -192,17 +205,6 @@ impl Level {
                         _ => Vec2::new(min.x + 0.5, min.y + 0.5),
                     };
                     spawns.push((s, pos));
-                }
-            }
-        }
-        // Seal the level with a one-tile border.
-        for r in 0..h {
-            for c in 0..w {
-                if r == 0 || c == 0 || r == h - 1 || c == w - 1 {
-                    tiles[c + r * w] = Tile {
-                        kind: TileKind::Solid,
-                        mat: 0,
-                    };
                 }
             }
         }
@@ -263,8 +265,10 @@ impl Level {
         self.tile_at(cx, cy).kind
     }
 
+    /// True for tiles that block movement and projectiles. Closed doors are
+    /// solid walls until they open (at which point they become `Empty`).
     pub fn is_solid(&self, cx: i32, cy: i32) -> bool {
-        self.kind_at(cx, cy) == TileKind::Solid
+        matches!(self.kind_at(cx, cy), TileKind::Solid | TileKind::Door)
     }
 
     pub fn is_platform(&self, cx: i32, cy: i32) -> bool {

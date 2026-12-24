@@ -323,9 +323,10 @@ fn push_level(scene: &mut Scene, world: &World) {
                     0.2,
                 ));
             }
-            // Retracting blast panel with a glowing lower lip.
-            if d.open < 0.88 {
-                let lift = d.open * 0.95;
+            // Retracting blast panel with a glowing lower lip; fully retracted
+            // at the same 0.55 threshold where the tile stops blocking.
+            if d.open < 0.55 {
+                let lift = (d.open / 0.55) * 0.95;
                 scene.instances.push(inst(
                     Mat4::from_scale_rotation_translation(
                         Vec3::new(0.86, 0.98, 0.3),
@@ -408,10 +409,10 @@ fn push_pickups(scene: &mut Scene, world: &World) {
 }
 
 fn floor_top_y(level: &Level, x: f32, from_y: f32) -> f32 {
-    let (c, mut r) = level.world_to_cell(Vec2::new(x, from_y - 0.05));
+    let (c, mut r) = level.world_to_cell(Vec2::new(x, from_y));
     while r < level.h as i32 {
         let kind = level.tile_at(c, r).kind;
-        if kind == TileKind::Solid || kind == TileKind::Platform {
+        if kind == TileKind::Solid || kind == TileKind::Platform || kind == TileKind::Door {
             let (_, max) = level.cell_bounds(c, r);
             return max.y;
         }
@@ -422,9 +423,10 @@ fn floor_top_y(level: &Level, x: f32, from_y: f32) -> f32 {
 
 fn blob_shadow(mesh: &mut crate::gfx::mesh::MeshBuilder, level: &Level, pos: Vec2, width: f32) {
     let fy = floor_top_y(level, pos.x, pos.y);
+    // Sits just behind the gameplay plane so the shadow never occludes boots.
     mesh.sphere(
-        Vec3::new(pos.x, fy + 0.025, 0.30),
-        Vec3::new(width * 0.62, 0.028, 0.17),
+        Vec3::new(pos.x, fy + 0.025, -0.12),
+        Vec3::new(width * 0.62, 0.028, 0.06),
         Vec4::new(0.0, 0.0, 0.0, 0.42),
         0.0,
         0.0,
@@ -437,6 +439,11 @@ fn push_entities(scene: &mut Scene, world: &World) {
     // Character and creature meshes.
     {
         let cam = scene.camera;
+        // Only build creature meshes/shadows for enemies inside (or near) the
+        // view; most of a level's enemies are off screen at any time.
+        let half_h = cam.eye.z * (cam.fov_y * 0.5).tan() + 2.0;
+        let half_w = half_h * cam.aspect + 2.0;
+        let vc = cam.target.truncate();
         let mut mesh = scene.mesh_builder();
         if !world.player.dead {
             blob_shadow(
@@ -447,16 +454,12 @@ fn push_entities(scene: &mut Scene, world: &World) {
             );
         }
         for e in &world.enemies {
-            if !e.dead {
+            let c = e.center();
+            if !e.dead && (c.x - vc.x).abs() <= half_w && (c.y - vc.y).abs() <= half_h {
                 blob_shadow(&mut mesh, &world.level, e.body.pos, e.body.size.x);
             }
         }
         character::build_player(&mut mesh, &world.player);
-        // Only build creature meshes for enemies inside (or near) the view;
-        // most of a level's enemies are off screen at any time.
-        let half_h = cam.eye.z * (cam.fov_y * 0.5).tan() + 2.0;
-        let half_w = half_h * cam.aspect + 2.0;
-        let vc = cam.target.truncate();
         for e in &world.enemies {
             let c = e.center();
             if (c.x - vc.x).abs() <= half_w && (c.y - vc.y).abs() <= half_h {
@@ -492,12 +495,7 @@ fn push_entities(scene: &mut Scene, world: &World) {
         // Particles: soft round puffs/sparks that fade out (instead of lit boxes).
         for pt in &world.particles {
             let t = pt.t();
-            let col = Vec4::new(
-                pt.color.x,
-                pt.color.y,
-                pt.color.z,
-                (0.25 + t * 0.75).min(1.0),
-            );
+            let col = Vec4::new(pt.color.x, pt.color.y, pt.color.z, t);
             mesh.sphere(
                 Vec3::new(pt.pos.x, pt.pos.y, pt.z),
                 Vec3::splat(pt.size * (0.6 + (1.0 - t) * 0.6)),
@@ -513,7 +511,8 @@ fn push_entities(scene: &mut Scene, world: &World) {
 
 fn push_lights(scene: &mut Scene, world: &World) {
     // Player lamp: a bright patch thrown ahead along the aim, plus a dim
-    // fill around the body so the character stays readable.
+    // fill around the body so the character stays readable. These always win
+    // a slot in the 16-light uniform budget.
     let p = &world.player;
     let chest = p.center();
     scene.lights.push(Light {
@@ -532,45 +531,72 @@ fn push_lights(scene: &mut Scene, world: &World) {
         color: Vec3::new(0.75, 0.82, 1.0),
         intensity: 0.30,
     });
+
+    // Rank the remaining lights by distance to the view center (with a bonus
+    // for transient combat flashes and projectile glows) so offscreen lights
+    // never evict visible level lighting when the budget is full.
+    let vc = scene.camera.target.truncate();
+    let mut candidates: Vec<(Light, f32)> = Vec::new();
+    let mut add = |light: Light, bonus: f32| {
+        let d = (light.pos.truncate() - vc).length() - bonus;
+        candidates.push((light, d));
+    };
     for f in &world.flashes {
-        scene.lights.push(Light {
-            pos: Vec3::new(f.pos.x, f.pos.y, 0.6),
-            radius: f.radius,
-            color: f.color,
-            intensity: 1.3 * (f.ttl / 0.06).min(1.0),
-        });
+        add(
+            Light {
+                pos: Vec3::new(f.pos.x, f.pos.y, 0.6),
+                radius: f.radius,
+                color: f.color,
+                intensity: 1.3 * (f.ttl / f.max_ttl).min(1.0),
+            },
+            8.0,
+        );
     }
     for (i, pr) in world.projectiles.iter().enumerate() {
         if i >= 4 {
             break;
         }
-        scene.lights.push(Light {
-            pos: Vec3::new(pr.pos.x, pr.pos.y, 0.4),
-            radius: 3.0,
-            color: pr.color,
-            intensity: 0.45,
-        });
+        add(
+            Light {
+                pos: Vec3::new(pr.pos.x, pr.pos.y, 0.4),
+                radius: 3.0,
+                color: pr.color,
+                intensity: 0.45,
+            },
+            4.0,
+        );
+    }
+    for lp in &world.static_lights {
+        add(
+            Light {
+                pos: Vec3::new(lp.x, lp.y, 0.4),
+                radius: 7.0,
+                color: Vec3::new(0.55, 0.8, 1.0),
+                intensity: 0.95,
+            },
+            0.0,
+        );
     }
     for pk in &world.pickups {
         let color = match pk.kind {
             PickupKind::Health => Vec3::new(0.3, 1.0, 0.4),
             PickupKind::Ammo => Vec3::new(1.0, 0.8, 0.25),
         };
-        scene.lights.push(Light {
-            pos: Vec3::new(pk.pos.x, pk.pos.y + 0.5, 0.5),
-            radius: 2.8,
-            color,
-            intensity: 0.45,
-        });
+        add(
+            Light {
+                pos: Vec3::new(pk.pos.x, pk.pos.y + 0.5, 0.5),
+                radius: 2.8,
+                color,
+                intensity: 0.45,
+            },
+            0.0,
+        );
     }
-    for lp in &world.static_lights {
-        scene.lights.push(Light {
-            pos: Vec3::new(lp.x, lp.y, 0.4),
-            radius: 7.0,
-            color: Vec3::new(0.55, 0.8, 1.0),
-            intensity: 0.95,
-        });
-    }
+    candidates.sort_by(|a, b| a.1.total_cmp(&b.1));
+    let budget = crate::gfx::renderer::MAX_LIGHTS - scene.lights.len();
+    scene
+        .lights
+        .extend(candidates.into_iter().take(budget).map(|(l, _)| l));
 }
 
 fn hud_rect(hud: &mut Vec<HudQuad>, x: f32, y: f32, w: f32, h: f32, c: [f32; 4]) {
@@ -698,21 +724,23 @@ fn push_hud(scene: &mut Scene, world: &World, aspect: f32) {
     // Onboarding hint for the first seconds.
     if world.time < 8.0 {
         let a = ((8.0 - world.time) / 3.0).clamp(0.0, 1.0) * 0.85;
-        crate::game::font::text_centered(
+        crate::game::font::text_centered_fit(
             hud,
             "A D MOVE   SPACE JUMP   MOUSE AIM   LMB FIRE",
             0.5,
             0.735,
             0.0042,
+            0.94,
             aspect,
             [0.85, 0.9, 1.0, a],
         );
-        crate::game::font::text_centered(
+        crate::game::font::text_centered_fit(
             hud,
             "RMB DASH   Q E WEAPON   ESC PAUSE",
             0.5,
             0.762,
             0.0042,
+            0.94,
             aspect,
             [0.85, 0.9, 1.0, a],
         );
@@ -819,7 +847,8 @@ fn push_hud(scene: &mut Scene, world: &World, aspect: f32) {
 /// top-left): 0 = Resume, 1 = Quit.
 pub fn pause_item_rect(i: usize) -> [f32; 4] {
     let y = 0.475 + i as f32 * 0.085;
-    [0.425, y - 0.014, 0.15, 0.05]
+    // Align the highlight band with the 7-row, px=0.0065 label below.
+    [0.425, y - 0.003, 0.15, 0.05]
 }
 
 /// Pause menu: Resume (default) or Quit, `sel` is the highlighted row.
@@ -930,66 +959,75 @@ pub fn title_overlay(scene: &mut Scene, aspect: f32, t: f32) {
         aspect,
         [0.62, 0.72, 0.82, 0.9],
     );
-    crate::game::font::text_centered(
+    crate::game::font::text_centered_fit(
         hud,
         "CLICK OR PRESS ENTER TO DEPLOY",
         0.5,
         0.48,
         0.0085,
+        0.94,
         aspect,
         [0.85, 0.95, 1.0, pulse],
     );
-    crate::game::font::text_centered(
+    crate::game::font::text_centered_fit(
         hud,
         "A D MOVE   SPACE JUMP   MOUSE AIM   LMB FIRE   RMB DASH",
         0.5,
         0.575,
         0.0048,
+        0.94,
         aspect,
         [0.75, 0.8, 0.85, 0.85],
     );
-    crate::game::font::text_centered(
+    crate::game::font::text_centered_fit(
         hud,
         "Q E SWITCH WEAPON   R RESTART   ESC PAUSE",
         0.5,
         0.635,
         0.0050,
+        0.94,
         aspect,
         [0.75, 0.8, 0.85, 0.85],
     );
-    crate::game::font::text_centered(
+    crate::game::font::text_centered_fit(
         hud,
         "GAMEPAD: L-STICK MOVE   R-STICK AIM   RT FIRE   A JUMP   B DASH",
         0.5,
         0.685,
         0.0046,
+        0.94,
         aspect,
         [0.55, 0.62, 0.7, 0.8],
     );
-    crate::game::font::text_centered(
+    crate::game::font::text_centered_fit(
         hud,
         "F1 FPS   F2 SFX   F3 MUSIC",
         0.5,
         0.735,
         0.0046,
+        0.94,
         aspect,
         [0.55, 0.62, 0.7, 0.8],
     );
-    crate::game::font::text_centered(
+    crate::game::font::text_centered_fit(
         hud,
         "F6 F7 VOLUME   F8 F9 MOUSE SENSITIVITY",
         0.5,
         0.775,
         0.0046,
+        0.94,
         aspect,
         [0.55, 0.62, 0.7, 0.8],
     );
 }
 
 pub fn build(world: &World, scene: &mut Scene, screen: Vec2) {
+    scene.clear();
     let aspect = screen.x / screen.y.max(1.0);
     scene.camera = world.camera(aspect);
-    scene.clear = [0.012, 0.014, 0.02, 1.0];
+    // Linear clear matching the tone-mapped fog color, so the sRGB surface
+    // has no visible sky/fog boundary.
+    scene.clear = [0.006, 0.008, 0.011, 1.0];
     scene.fog = Vec4::new(0.015, 0.02, 0.03, 0.002);
     // The original renders the world nearly black and lights it with
     // patches: keep ambient low and let the player's lamp do the work.
